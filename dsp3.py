@@ -130,7 +130,7 @@ metade = [+0.54603280e-2, -0.45068750e-1, +0.69169420e-1,
           -0.55384370e-1, -0.63428410e-1, +0.57892400e0]
 h = np.array(metade + metade[::-1])      # [::-1] inverte a lista
 """
-# filtro pagina 36 slide 72
+# filtro pagina 36 slide 72 do modulo E
 # especificacoes filtro FIR - window method
 # h = hD * w
 
@@ -138,8 +138,7 @@ h = np.array(metade + metade[::-1])      # [::-1] inverte a lista
 # hD[0] = 2*fc
 # hD[n] = 2*fc*sin(n*wc)/(n*wc), se  n!=0 
 
-# Stopband attenuation: > 50 dB
-
+stopband_attenuation = -50  # > 50 dB
 # HAMMING WINDOW selecionado
 # w[n] = 0.54 + 0.46*cos(2*pi*n/N), n <= (N-1)/2
 # numero de coeficientes: N = 3.3 / delta_f
@@ -152,19 +151,17 @@ sampling_frequency = 8000 # Hz
 delta_f_n = delta_f / sampling_frequency # normalized transition width
 N = int(np.ceil(3.3 / delta_f_n)) # number of coefficients  
 print(f"\nFiltro FIR:  sampling_frequency = {sampling_frequency} Hz | freq_corte = {freq_corte} Hz | delta_f = {delta_f} Hz")
-print(f"normalized transition width = {delta_f_n:.3f} | N = {N} coeficientes")
+print(f"N = {N} coeficientes | normalized transition width = {delta_f_n:.3f}")
 
-# normalized cutoff frequency
-freq_corte_hD = (freq_corte + delta_f / 2) / sampling_frequency # Hz
+# normalized cutoff frequency fica no meio da banda de transição
+freq_corte_hD = (freq_corte + delta_f / 2) / sampling_frequency # normalizado
 wc = 2 * np.pi * freq_corte_hD
 print(f"| normalized cutoff frequency = {freq_corte_hD:.3f}")
 
-# metade dos coeficientes
+# metade dos coeficientes (numero impar)
 hD = np.zeros(int((N-1)/2+1))
 w = np.zeros(int((N-1)/2+1))
 aux_h = np.zeros(int((N-1)/2+1))
-# coeficientes completos
-h = np.zeros(N)
 
 hD[0] = 2 * freq_corte_hD
 w[0] = 0.54 + 0.46 * np.cos(2 * np.pi * 0 / N)
@@ -175,13 +172,31 @@ for n in range(1, int((N-1)/2)+1):
     w[n] = 0.54 + 0.46 * np.cos(2 * np.pi * n / N)
     aux_h[n] = hD[n] * w[n]
 
+# coeficientes completos
 # pela propriedade de simetria do filtro FIR, basta calcular metade dos coeficientes e depois concatenar a outra metade invertida
-h = np.concatenate((aux_h[::-1], aux_h[1:])) 
+h = np.concatenate((aux_h[::-1], aux_h[1:])) #[::-1] inverte lista
 
 print(f"\nFiltro FIR: {len(h)} coeficientes")
 print(f"h = {h}")
 
 y = convolucao(S, h)
+
+# ---------------- Verificação da especificação do filtro ----------------
+f_teste = np.arange(0, sampling_frequency / 2 + 1, 1)      # 0 a 4000 Hz, de 1 em 1 Hz
+g_teste = resposta_frequencia(h, sampling_frequency, f_teste)
+
+passagem = f_teste <= freq_corte                           # 0 a 1500 Hz
+rejeicao = f_teste >= freq_corte + delta_f                 # a partir de 2000 Hz
+
+g_min = g_teste[passagem].min()
+g_max = g_teste[passagem].max()
+atenuacao = 20 * np.log10(g_teste[rejeicao].max())         # pior caso (dB)
+
+print(f"Ripple na banda de passagem (0 a {freq_corte} Hz): ganho entre {g_min:.4f} e {g_max:.4f} "
+      f"({20 * np.log10(g_min):+.3f} dB a {20 * np.log10(g_max):+.3f} dB)")
+print(f"Desvio na banda de rejeição (a partir de {freq_corte + delta_f} Hz): "
+      f"pior caso {atenuacao:.1f} dB (pedido: < {stopband_attenuation} dB) -> {'OK' if atenuacao < stopband_attenuation else 'NÃO atende'}")
+
 
 # ---------------- Gráfico continuo ----------------
 fig, axs = plt.subplots(4, 1, figsize=(10, 9), sharex=True)
@@ -216,6 +231,29 @@ plt.grid(True, alpha=0.3)
 plt.tight_layout()
 plt.savefig("sinal_S.png", dpi=150)
 
+# ---------------- Gráfico Método da janela: h = hD · w ----------------
+# hD e w foram calculados só para n = 0 ... (N-1)/2; monta os vetores completos (simétricos)
+hD_comp = np.concatenate((hD[::-1], hD[1:]))
+w_comp = np.concatenate((w[::-1], w[1:]))
+n_eixo = np.arange(N) - (N - 1) // 2                       # -26 ... 0 ... +26
+
+fig, axs = plt.subplots(3, 1, figsize=(11, 9), sharex=True)
+
+axs[0].stem(n_eixo, hD_comp, markerfmt=".")
+axs[0].set_title(f"hD(n): passa-baixas ideal truncado em N = {N} amostras (= janela retangular), corte em {freq_corte_hD * sampling_frequency:.0f} Hz")
+
+axs[1].stem(n_eixo, w_comp, linefmt="tab:orange", markerfmt=".")
+axs[1].set_title(f"w(n): janela de Hamming (N = {N})")
+
+axs[2].stem(n_eixo, h, linefmt="tab:green", markerfmt=".")
+axs[2].set_title("h(n) = hD(n) · w(n)")
+axs[2].set_xlabel("n (posição em relação ao centro do filtro)")
+
+for ax in axs:
+    ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig("metodo_janela.png", dpi=150)
+
 # ---------------- Gráfico FFT ----------------
 """fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(10, 6), sharex=True)
 ax1.stem(freqs_unha, amp_unha, markerfmt=" ")
@@ -234,6 +272,7 @@ grafico_dft(S[:800], fs, 750, 64, "dft_750Hz.png")
 grafico_dft(S[:800], fs, 760, 64, "dft_760Hz.png")
 grafico_dft(S[:800], fs, 800, 64, "dft_800Hz.png")
 """
+
 
 # ---------------- Filtragem: S passando pelo filtro FIR ----------------
 ty = np.arange(len(y)) / fs              # eixo de tempo da saída (s)
