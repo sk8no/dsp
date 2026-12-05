@@ -425,6 +425,52 @@ for nome in canais:
     dif = np.max(np.abs(promediado[nome] - mediana_alinhada[nome]))
     print(f"   canal {nome}: maior diferença entre média e mediana = {dif:.3f}")
 
+# VM sem filtro: o mesmo cálculo, direto nos canais promediados
+vm_sem_filtro = np.sqrt(promediado["X"] ** 2 + promediado["Y"] ** 2 + promediado["Z"] ** 2)
+
+# ---------------- Figura: onde cai a marca dos batimentos, no batimento promediado ----------------
+# Painel 1: os picos de cada canal e do vetor magnitude, em relação à marca (0 ms).
+# Painel 2: o sinal de detecção (energia das derivadas) calculado no próprio batimento
+#           promediado, para mostrar que a marca fica no topo do "morro" suavizado,
+#           e não no pico de algum canal nem no ponto de maior derivada.
+zq = (t_quadro >= -60) & (t_quadro <= 80)
+
+# Sinal de detecção no promediado (mesmas etapas do passo 1, agora a 4000 Hz)
+der_prom = {nome: derivada(promediado[nome]) * L for nome in canais}   # x L: mesma escala de 1000 Hz
+s_bruto_prom = der_prom["X"] ** 2 + der_prom["Y"] ** 2 + der_prom["Z"] ** 2
+n_media_4k = int(0.040 * fs_novo)                                      # 40 ms = 160 amostras
+s_det_prom = np.convolve(s_bruto_prom, np.ones(n_media_4k) / n_media_4k, mode="same")
+
+fig, axs = plt.subplots(2, 1, figsize=(11, 9), sharex=True)
+curvas = [(nome, promediado[nome], cores[nome]) for nome in canais] + [("VM", vm_sem_filtro, "black")]
+for nome, sinal_c, cor in curvas:
+    k = np.argmax(sinal_c[zq])                                         # pico dentro do zoom
+    t_pico = t_quadro[zq][k]
+    axs[0].plot(t_quadro[zq], sinal_c[zq], color=cor, linewidth=1.2 if nome == "VM" else 1)
+    axs[0].plot(t_pico, sinal_c[zq][k], "o", color=cor, markersize=7,
+                label=f"pico de {nome}: {t_pico:+.2f} ms")
+axs[0].axvline(0, color="tab:red", linestyle=":", linewidth=1.2, label="marca do batimento (0 ms)")
+axs[0].set_title("Batimento promediado: onde cai o pico de cada canal e do vetor magnitude")
+axs[0].set_ylabel("Amplitude")
+axs[0].legend(loc="lower right", fontsize=8)
+
+k_bruto = np.argmax(s_bruto_prom[zq])
+k_det = np.argmax(s_det_prom[zq])
+axs[1].plot(t_quadro[zq], s_bruto_prom[zq], color="tab:gray", linewidth=0.8, label="dX² + dY² + dZ²")
+axs[1].plot(t_quadro[zq], s_det_prom[zq], color="tab:purple", linewidth=1.5, label="suavizado (40 ms)")
+axs[1].plot(t_quadro[zq][k_bruto], s_bruto_prom[zq][k_bruto], "o", color="tab:gray", markersize=7,
+            label=f"maior derivada: {t_quadro[zq][k_bruto]:+.2f} ms")
+axs[1].plot(t_quadro[zq][k_det], s_det_prom[zq][k_det], "o", color="tab:purple", markersize=7,
+            label=f"topo do suavizado: {t_quadro[zq][k_det]:+.2f} ms")
+axs[1].axvline(0, color="tab:red", linestyle=":", linewidth=1.2)
+axs[1].set_title("Sinal de detecção calculado no batimento promediado")
+axs[1].set_xlabel("Tempo em relação à marca (ms)")
+axs[1].legend(loc="upper right", fontsize=8)
+for ax in axs:
+    ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig("marca_x_picos.png", dpi=150)
+
 # ---------------- Figura: sinal promediado ----------------
 exemplo = np.where(aceitos)[0][0]         # um batimento aceito qualquer, para comparação
 fig, axs = plt.subplots(3, 1, figsize=(11, 10), sharex=True)
@@ -534,9 +580,6 @@ for fc in cortes:
     print(f"   {fc:2d} Hz: pico do VM = {vm[fc].max():.3f} | ruído residual no VM = {ruido_vm[fc]:.5f}")
 
 # ---------------- Figura: vetor magnitude sem filtro e com os 3 cortes ----------------
-# VM sem filtro: o mesmo cálculo, direto nos canais promediados
-vm_sem_filtro = np.sqrt(promediado["X"] ** 2 + promediado["Y"] ** 2 + promediado["Z"] ** 2)
-
 fig, axs = plt.subplots(len(cortes) + 1, 1, figsize=(11, 12), sharex=True)
 axs[0].plot(t_quadro, vm_sem_filtro, color="black", linewidth=1)
 axs[0].set_title("Vetor magnitude SEM filtro")
@@ -553,5 +596,64 @@ for ax, fc in zip(axs[1:], cortes):
 axs[-1].set_xlabel("Tempo em relação à marca (ms)")
 plt.tight_layout()
 plt.savefig("vetor_magnitude.png", dpi=150)
+
+# ---------------- (c) Intervalos RR ----------------
+# Instante de cada batimento: parte da detecção (resolução de 1 ms) e, onde existe,
+# usa a posição corrigida pelo alinhamento (resolução de 0,25 ms).
+#
+# Decisões de projeto:
+# 1) Entram TODOS os batimentos detectados, inclusive a extrassístole de 35,3 s:
+#    ela foi rejeitada da promediação por causa da FORMA, mas é um batimento real,
+#    e o intervalo RR dela (adiantado, seguido de pausa) faz parte do ritmo.
+# 2) A posição corrigida só é usada nos batimentos aceitos na promediação. Na
+#    extrassístole o alinhamento não faz sentido (ela não se parece com o modelo),
+#    e no batimento da borda (não enquadrado) não há correção: nesses fica a marca
+#    da detecção.
+# 3) A marca do alinhamento não é exatamente o pico do R, mas é o MESMO ponto do
+#    batimento em todos eles. Para o RR isso basta: a diferença entre dois batimentos
+#    não depende de qual ponto do batimento foi usado, desde que seja sempre o mesmo.
+t_bat_todos = picos / fs                              # instantes da detecção (s), 293 batimentos
+
+# Troca pelos instantes corrigidos, nos batimentos aceitos
+marcas_det_4k = picos * L                             # mesma escala das marcas do alinhamento
+for i in np.where(aceitos)[0]:
+    k = np.where(marcas_det_4k == marcas_4k[i])[0][0] # qual dos 293 é o batimento i
+    t_bat_todos[k] = marcas_alinhadas[i] / fs_novo
+
+RR_ms = np.diff(t_bat_todos) * 1000                   # intervalos RR consecutivos (ms)
+t_RR = t_bat_todos[1:]                                # cada RR é marcado no instante do 2º batimento
+
+# Batimentos ectópicos (extrassístoles): os rejeitados pela FORMA (correlação baixa).
+# Os rejeitados só por ruído (RMS) são batimentos normais e não entram aqui.
+ectopicos = np.zeros(len(t_bat_todos), dtype=bool)
+for i in np.where(rho_melhor < limiar_rho)[0]:
+    k = np.where(marcas_det_4k == marcas_4k[i])[0][0] # qual dos 293 é o batimento i
+    ectopicos[k] = True
+
+# Um RR envolve um ectópico se o batimento em que ele começa OU o em que termina for ectópico.
+# O RR número j vai do batimento j ao j+1.
+envolve_ext = ectopicos[:-1] | ectopicos[1:]
+print(f"Batimentos ectópicos: {np.sum(ectopicos)} "
+      f"(em {', '.join(f'{x:.1f} s' for x in t_bat_todos[ectopicos])})")
+
+print(f"\nIntervalos RR: {len(RR_ms)} intervalos de {len(t_bat_todos)} batimentos")
+print(f"   média = {np.mean(RR_ms):.1f} ms | desvio padrão = {np.std(RR_ms):.1f} ms | "
+      f"mín = {RR_ms.min():.1f} ms | máx = {RR_ms.max():.1f} ms")
+normais = RR_ms[~envolve_ext]
+print(f"   sem os 2 intervalos da extrassístole: média = {np.mean(normais):.1f} ms | "
+      f"desvio padrão = {np.std(normais):.1f} ms | mín = {normais.min():.1f} | máx = {normais.max():.1f} ms")
+
+# ---------------- Figura: RR x tempo ----------------
+fig, ax = plt.subplots(figsize=(13, 4.5))
+ax.plot(t_RR, RR_ms, "o-", markersize=2.5, linewidth=0.7, label="intervalo RR")
+ax.plot(t_RR[envolve_ext], RR_ms[envolve_ext], "o", color="tab:red", markersize=7,
+        label="intervalos com batimento ectópico")
+ax.set_title(f"Intervalos RR ao longo do registro ({len(RR_ms)} intervalos)")
+ax.set_xlabel("Tempo (s)")
+ax.set_ylabel("RR (ms)")
+ax.legend(loc="upper right", fontsize=8)
+ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig("RR_tempo.png", dpi=150)
 
 plt.show()
