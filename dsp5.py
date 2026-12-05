@@ -656,4 +656,273 @@ ax.grid(True, alpha=0.3)
 plt.tight_layout()
 plt.savefig("RR_tempo.png", dpi=150)
 
+# ---------------- (d) Passo 1: início do QRS no batimento promediado ----------------
+# Começamos pelo batimento promediado (quase sem ruído) para montar o algoritmo;
+# depois o mesmo algoritmo vai ser aplicado em cada batimento.
+#
+# Ideia: partindo da marca (0 ms, no meio do QRS), andar PARA TRÁS enquanto o sinal
+# ainda estiver mudando depressa. O primeiro ponto em que a mudança fica pequena é o
+# início do QRS.
+#
+# Decisões de projeto:
+# 1) "Mudança" = energia das derivadas dos 3 canais (dX² + dY² + dZ²), a mesma ideia
+#    da detecção. O início do QRS é um só para os 3 canais: é o primeiro instante em
+#    que QUALQUER direção começa a se ativar (cada canal pode começar um pouco depois).
+# 2) Suavização curta, de 5 ms (e não 40 ms como na detecção): aqui queremos achar
+#    uma borda com precisão, e uma média longa "borraria" essa borda.
+# 3) Limiar: 1% do máximo da energia. No segmento PR (antes do QRS) a energia
+#    chega no máximo a ~0,1% do máximo, então 1% fica 10 vezes acima do nível de
+#    "repouso". Com 2% ou 5%, o início caía em -23 ou -19 ms, pulando a parte
+#    inicial e lenta do QRS (o Z começa a subir em ~-37 ms).
+def energia_derivadas(batimento, n_suave):
+    # batimento = {"X": ..., "Y": ..., "Z": ...}; devolve dX² + dY² + dZ² suavizado
+    e = sum((derivada(batimento[nome]) * L) ** 2 for nome in canais)
+    return np.convolve(e, np.ones(n_suave) / n_suave, mode="same")
+
+def inicio_qrs(batimento, fracao=0.01):
+    e = energia_derivadas(batimento, int(0.005 * fs_novo))
+    limiar_e = fracao * np.max(e)
+    k = n_antes                           # começa na marca (0 ms)
+    while k > 0 and e[k] > limiar_e:      # anda para trás enquanto a energia está alta
+        k = k - 1
+    return k, e, limiar_e
+
+k_ini, e_prom, limiar_ini = inicio_qrs(promediado)
+print(f"\nInício do QRS no promediado: {t_quadro[k_ini]:.2f} ms em relação à marca")
+
+# ---------------- Figura: início do QRS ----------------
+zi = (t_quadro >= -80) & (t_quadro <= 30)
+fig, axs = plt.subplots(2, 1, figsize=(11, 8), sharex=True)
+for nome in canais:
+    axs[0].plot(t_quadro[zi], promediado[nome][zi], color=cores[nome], linewidth=1, label=nome)
+axs[0].set_title("Batimento promediado: início do QRS")
+axs[0].set_ylabel("Amplitude")
+axs[1].plot(t_quadro[zi], e_prom[zi], color="tab:purple", linewidth=1.2,
+            label="energia das derivadas (suavizada 5 ms)")
+axs[1].axhline(limiar_ini, color="tab:red", linestyle="--", linewidth=0.8, label="limiar (1% do máximo)")
+axs[1].set_yscale("log")                  # escala log: para ver o nível baixo do segmento PR
+axs[1].set_title("Energia das derivadas (escala logarítmica)")
+axs[1].set_xlabel("Tempo em relação à marca (ms)")
+for ax in axs:
+    ax.axvline(t_quadro[k_ini], color="black", linestyle=":", linewidth=1.2,
+               label=f"início do QRS ({t_quadro[k_ini]:.1f} ms)")
+    ax.legend(loc="upper left", fontsize=8)
+    ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig("qt_inicio_qrs.png", dpi=150)
+
+# ---------------- (d) Passo 2: fim da onda T pelo método da tangente ----------------
+# Decisão: o início do QRS é o do promediado (-36,5 ms em relação à marca) para todos
+# os batimentos, porque eles estão alinhados ao modelo. O que é detectado batimento a
+# batimento é o fim da onda T.
+#
+# Método da tangente, em cada canal:
+#  a) Linha de base: o nível médio do segmento PR (antes do QRS). O sinal NÃO é alterado;
+#     o nível só serve de referência horizontal para a tangente.
+#  b) Pico da onda T: o ponto mais afastado da linha de base, depois do QRS.
+#     (Usa a distância em módulo, para funcionar com T positiva ou negativa.)
+#  c) Ponto de descida mais rápida: depois do pico, onde a derivada é mais forte
+#     no sentido de volta à linha de base.
+#  d) Tangente: a reta que passa por esse ponto com essa inclinação.
+#     O fim da T é onde a tangente cruza a linha de base.
+#
+# Decisões de projeto:
+# 1) Segmento PR: de 40 a 10 ms antes do início do QRS (-76,5 a -46,5 ms em relação
+#    à marca), onde a energia das derivadas está no nível de repouso.
+# 2) Antes de derivar, o canal é suavizado com média móvel de 20 ms: a onda T é lenta
+#    (dura ~200 ms), então isso não a deforma, mas tira o ruído que a derivada amplificaria.
+# 3) Procura do pico da T: de +100 ms (depois do QRS) até o fim da janela (+450 ms).
+t_ini_qrs = t_quadro[k_ini]                                # -36,5 ms
+seg_pr = (t_quadro >= t_ini_qrs - 40) & (t_quadro <= t_ini_qrs - 10)
+n_suave_t = int(0.020 * fs_novo)                           # 20 ms = 80 amostras
+busca_t = t_quadro >= 100
+
+def fim_onda_t(x):
+    # x = um canal de um batimento; devolve o fim da T (ms) e os pontos usados
+    base = np.mean(x[seg_pr])                              # a) linha de base
+    xs = np.convolve(x, np.ones(n_suave_t) / n_suave_t, mode="same")   # suavizado
+    dx = derivada(xs) * fs_novo / 1000                     # derivada em amplitude por ms
+
+    idx_busca = np.where(busca_t)[0]
+    k_pico = idx_busca[np.argmax(np.abs(xs[idx_busca] - base))]        # b) pico da T
+    polaridade = np.sign(xs[k_pico] - base)                # +1: T positiva, -1: T negativa
+
+    depois = np.arange(k_pico, len(x) - n_suave_t)         # do pico até perto do fim da janela
+    k_tan = depois[np.argmin(polaridade * dx[depois])]     # c) descida mais rápida
+    inclinacao = dx[k_tan]
+
+    t_fim = t_quadro[k_tan] + (base - xs[k_tan]) / inclinacao          # d) tangente cruza a base
+    return t_fim, base, k_pico, k_tan, inclinacao, xs
+
+print("\nFim da onda T no promediado (método da tangente):")
+fim_t_prom = {}
+pontos_t = {}
+for nome in canais:
+    t_fim, base, k_pico, k_tan, incl, xs = fim_onda_t(promediado[nome])
+    fim_t_prom[nome] = t_fim
+    pontos_t[nome] = (base, k_pico, k_tan, incl, xs)
+    print(f"   canal {nome}: pico da T em {t_quadro[k_pico]:.1f} ms | fim da T em {t_fim:.1f} ms | "
+          f"QT = {t_fim - t_ini_qrs:.1f} ms")
+qt_prom = max(fim_t_prom.values()) - t_ini_qrs
+print(f"   QT global (maior dos 3 canais) = {qt_prom:.1f} ms")
+
+# ---------------- Figura: método da tangente no promediado ----------------
+fig, axs = plt.subplots(3, 1, figsize=(11, 11), sharex=True)
+for ax, nome in zip(axs, canais):
+    base, k_pico, k_tan, incl, xs = pontos_t[nome]
+    ax.plot(t_quadro, promediado[nome], color=cores[nome], linewidth=1, label=f"canal {nome}")
+    ax.axhline(base, color="gray", linestyle="--", linewidth=0.8, label="linha de base (segmento PR)")
+    ax.axvspan(t_quadro[seg_pr][0], t_quadro[seg_pr][-1], color="gold", alpha=0.3, label="segmento PR")
+    ax.plot(t_quadro[k_pico], xs[k_pico], "o", color="black", markersize=6, label="pico da T")
+    ax.plot(t_quadro[k_tan], xs[k_tan], "s", color="tab:red", markersize=6, label="descida mais rápida")
+    t_reta = np.linspace(t_quadro[k_tan] - 40, fim_t_prom[nome] + 20, 50)
+    ax.plot(t_reta, xs[k_tan] + incl * (t_reta - t_quadro[k_tan]), color="tab:red", linewidth=1,
+            label="tangente")
+    ax.axvline(t_ini_qrs, color="black", linestyle=":", linewidth=1, label=f"início do QRS ({t_ini_qrs:.1f} ms)")
+    ax.axvline(fim_t_prom[nome], color="tab:red", linestyle=":", linewidth=1.2,
+               label=f"fim da T ({fim_t_prom[nome]:.1f} ms)")
+    ax.set_ylim(np.min(promediado[nome]) - 0.5, np.max(promediado[nome]) + 0.5)
+    ax.set_title(f"Canal {nome}: QT = {fim_t_prom[nome] - t_ini_qrs:.1f} ms")
+    ax.set_ylabel("Amplitude")
+    ax.legend(loc="upper left", fontsize=7, ncol=2)
+    ax.grid(True, alpha=0.3)
+axs[-1].set_xlabel("Tempo em relação à marca (ms)")
+plt.tight_layout()
+plt.savefig("qt_tangente_promediado.png", dpi=150)
+
+# ---------------- (d) Passo 3: QRS, QT e QTc do batimento promediado ----------------
+# Fim do QRS (ponto J): mesma ideia do início, andando PARA A FRENTE a partir da marca,
+# até a energia das derivadas cair abaixo de 1% do máximo.
+# (Testado: entre 0,5% e 2% o fim fica entre +50,5 e +55,3 ms; no segmento ST a energia
+#  fica abaixo de 0,1% do máximo, então 1% separa bem o fim do QRS do ST.)
+def fim_qrs(batimento, fracao=0.01):
+    e = energia_derivadas(batimento, int(0.005 * fs_novo))
+    limiar_e = fracao * np.max(e)
+    k = n_antes                           # começa na marca (0 ms)
+    while k < len(e) - 1 and e[k] > limiar_e:   # anda para a frente enquanto a energia está alta
+        k = k + 1
+    return k
+
+k_fim_qrs = fim_qrs(promediado)
+t_fim_qrs = t_quadro[k_fim_qrs]
+qrs_prom = t_fim_qrs - t_ini_qrs
+
+# RR usado na correção: a média dos intervalos RR normais (sem os que envolvem ectópicos),
+# que representa o ritmo dos batimentos que entraram na promediação
+RR_medio = np.mean(RR_ms[~envolve_ext])   # ms
+RR_s = RR_medio / 1000                    # s
+FC = 60 / RR_s                            # bpm
+
+# Fórmulas de correção do QT (QT em ms, RR em s)
+def qtc_todas(qt, rr_s):
+    return {"Bazett":     qt / np.sqrt(rr_s),
+            "Fridericia": qt / rr_s ** (1 / 3),
+            "Framingham": qt + 154 * (1 - rr_s),
+            "Hodges":     qt + 1.75 * (60 / rr_s - 60)}
+
+print(f"\nBatimento promediado ({n_aceitos} batimentos):")
+print(f"   início do QRS = {t_ini_qrs:.2f} ms | fim do QRS = {t_fim_qrs:.2f} ms | "
+      f"duração do QRS = {qrs_prom:.1f} ms")
+print(f"   RR médio = {RR_medio:.1f} ms ({FC:.1f} bpm)")
+print("   QT e QTc (ms):")
+print("   canal  |   QT   | Bazett | Fridericia | Framingham | Hodges")
+for nome in list(canais) + ["global"]:
+    qt = (fim_t_prom[nome] - t_ini_qrs) if nome != "global" else qt_prom
+    c = qtc_todas(qt, RR_s)
+    print(f"   {nome:6s} | {qt:6.1f} | {c['Bazett']:6.1f} | {c['Fridericia']:10.1f} | "
+          f"{c['Framingham']:10.1f} | {c['Hodges']:6.1f}")
+
+# ---------------- Figura: resumo do promediado ----------------
+fig, ax = plt.subplots(figsize=(12, 5))
+for nome in canais:
+    ax.plot(t_quadro, promediado[nome], color=cores[nome], linewidth=1, label=f"canal {nome}")
+    ax.axvline(fim_t_prom[nome], color=cores[nome], linestyle=":", linewidth=1.2)
+ax.axvspan(t_ini_qrs, t_fim_qrs, color="gold", alpha=0.3, label=f"QRS ({qrs_prom:.1f} ms)")
+ax.annotate("", xy=(t_ini_qrs + qt_prom, -7.2), xytext=(t_ini_qrs, -7.2),
+            arrowprops=dict(arrowstyle="<->", color="black"))
+ax.text(t_ini_qrs + qt_prom / 2, -6.9, f"QT = {qt_prom:.1f} ms  |  QTc (Bazett) = "
+        f"{qtc_todas(qt_prom, RR_s)['Bazett']:.1f} ms", ha="center", fontsize=9)
+ax.set_ylim(-7.8, 8.5)
+ax.set_title("Batimento promediado: duração do QRS e intervalo QT (linhas pontilhadas: fim da T em cada canal)")
+ax.set_xlabel("Tempo em relação à marca (ms)")
+ax.set_ylabel("Amplitude")
+ax.legend(loc="upper left", fontsize=8)
+ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig("qt_promediado_resumo.png", dpi=150)
+
+# ---------------- (d) Passo 4: QT e QTc de cada batimento ----------------
+# Para cada batimento aceito (fora a extrassístole e o batimento ruidoso):
+#  - início do QRS: o do promediado (-36,5 ms), porque os batimentos estão alinhados;
+#  - fim da T: método da tangente, em cada canal, no batimento alinhado;
+#  - QT global: o maior dos 3 canais;
+#  - QTc: com o RR ANTERIOR ao batimento (o ciclo que "preparou" aquela repolarização).
+# Batimentos cujo RR anterior envolve um ectópico ficam sem QTc.
+idx_aceitos = np.where(aceitos)[0]
+qt_bat = {nome: np.zeros(len(idx_aceitos)) for nome in canais}
+t_qt = np.zeros(len(idx_aceitos))                      # instante de cada batimento (s)
+rr_ant = np.full(len(idx_aceitos), np.nan)             # RR anterior (ms); nan = não disponível
+
+for j, i in enumerate(idx_aceitos):
+    for nome in canais:
+        t_fim = fim_onda_t(quadros_alinhados[nome][i])[0]
+        qt_bat[nome][j] = t_fim - t_ini_qrs
+    k = np.where(marcas_det_4k == marcas_4k[i])[0][0]  # posição entre os 293 batimentos
+    t_qt[j] = t_bat_todos[k]
+    if k > 0 and not envolve_ext[k - 1]:               # RR que termina neste batimento
+        rr_ant[j] = RR_ms[k - 1]
+
+qt_global = np.maximum(np.maximum(qt_bat["X"], qt_bat["Y"]), qt_bat["Z"])
+ok = ~np.isnan(rr_ant)
+qtc_bat = qtc_todas(qt_global[ok], rr_ant[ok] / 1000)  # dicionário: uma série por fórmula
+
+print(f"\nQT de cada batimento ({len(idx_aceitos)} batimentos; {np.sum(ok)} com RR anterior válido):")
+for nome in canais:
+    print(f"   canal {nome}: QT = {np.mean(qt_bat[nome]):.1f} ± {np.std(qt_bat[nome]):.1f} ms "
+          f"(de {qt_bat[nome].min():.1f} a {qt_bat[nome].max():.1f})")
+print(f"   global : QT = {np.mean(qt_global):.1f} ± {np.std(qt_global):.1f} ms")
+
+# Comparação das correções: uma boa correção deixa o QTc SEM relação com o RR.
+# Mede-se pela inclinação da reta QTc x RR (ideal: zero).
+print("\n   correção   |  QTc médio ± desvio  | inclinação QTc x RR (ms por 100 ms de RR)")
+incl_qt = np.polyfit(rr_ant[ok], qt_global[ok], 1)[0]
+print(f"   (sem)      | {np.mean(qt_global[ok]):6.1f} ± {np.std(qt_global[ok]):4.1f} ms     | {incl_qt * 100:+.2f}")
+for nome_f, serie in qtc_bat.items():
+    incl = np.polyfit(rr_ant[ok], serie, 1)[0]
+    print(f"   {nome_f:10s} | {np.mean(serie):6.1f} ± {np.std(serie):4.1f} ms     | {incl * 100:+.2f}")
+
+# ---------------- Figura: QT de cada batimento ao longo do tempo ----------------
+fig, axs = plt.subplots(2, 1, figsize=(13, 7), sharex=True)
+for nome in canais:
+    axs[0].plot(t_qt, qt_bat[nome], ".", color=cores[nome], markersize=3, label=f"QT canal {nome}")
+axs[0].plot(t_qt, qt_global, "-", color="black", linewidth=0.7, label="QT global (maior dos 3)")
+axs[0].set_title("Intervalo QT de cada batimento")
+axs[0].set_ylabel("QT (ms)")
+axs[0].legend(loc="lower right", fontsize=8, ncol=4)
+axs[1].plot(t_qt[ok], rr_ant[ok], ".-", color="tab:gray", markersize=3, linewidth=0.6)
+axs[1].set_title("RR anterior a cada batimento")
+axs[1].set_ylabel("RR (ms)")
+axs[1].set_xlabel("Tempo (s)")
+for ax in axs:
+    ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig("qt_batimentos_tempo.png", dpi=150)
+
+# ---------------- Figura: QT e QTc x RR (quanto cada correção depende do RR) ----------------
+fig, axs = plt.subplots(1, 5, figsize=(18, 4), sharey=True)
+series = [("QT sem correção", qt_global[ok])] + [(f"QTc {n}", s) for n, s in qtc_bat.items()]
+rr_reta = np.linspace(rr_ant[ok].min(), rr_ant[ok].max(), 10)
+for ax, (titulo, serie) in zip(axs, series):
+    coef = np.polyfit(rr_ant[ok], serie, 1)                  # reta: serie = a·RR + b
+    ax.plot(rr_ant[ok], serie, ".", markersize=3, alpha=0.6)
+    ax.plot(rr_reta, np.polyval(coef, rr_reta), color="tab:red", linewidth=1.2,
+            label=f"{coef[0] * 100:+.1f} ms / 100 ms de RR")
+    ax.set_title(titulo)
+    ax.set_xlabel("RR anterior (ms)")
+    ax.legend(loc="upper right", fontsize=8)
+    ax.grid(True, alpha=0.3)
+axs[0].set_ylabel("ms")
+plt.tight_layout()
+plt.savefig("qtc_x_rr.png", dpi=150)
+
 plt.show()
