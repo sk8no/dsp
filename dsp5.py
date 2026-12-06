@@ -1025,4 +1025,51 @@ for nome_sinal in sinais_rr:
         n, e = tabela[(nome_sinal, rotulo)]
         print(f"   {rotulo:<10}{n:>4}{e['média']:>9.1f}{e['dp']:>8.1f}{e['variância']:>11.1f}{e['RMS']:>9.1f}")
 
+# ===================== (f) Seleção dos RR na faixa M ± 2σ =====================
+# Decisões de projeto:
+#  - O símbolo do enunciado é σ (desvio padrão): manter  M - 2σ < RR < M + 2σ.
+#  - M e σ dos 5 minutos inteiros (os mesmos da tabela do item e, σ com ddof=1).
+#  - Feito para o RR original e para o filtrado, cada um com sua própria M e σ.
+#  - Objetivo: limpar a série para o espectro do item (g). Um ectópico funciona como
+#    um impulso no tacograma, e um impulso espalha energia por TODAS as frequências.
+#  - Limitação: a regra é só estatística; também remove variações fisiológicas
+#    extremas (ex.: a turbulência depois da extrassístole). E o próprio outlier
+#    infla o σ, alargando a faixa (sem os ectópicos o σ do original seria 39,0 ms).
+selecao = {}
+for nome_sinal, (tt, xx) in sinais_rr.items():
+    M = tabela[(nome_sinal, "0–5 min")][1]["média"]
+    sigma = tabela[(nome_sinal, "0–5 min")][1]["dp"]
+    dentro = (xx > M - 2 * sigma) & (xx < M + 2 * sigma)   # máscara booleana
+    selecao[nome_sinal] = {"M": M, "sigma": sigma, "dentro": dentro}
+    print(f"\nSeleção M ± 2σ, RR {nome_sinal}: faixa {M - 2 * sigma:.1f} a {M + 2 * sigma:.1f} ms")
+    print(f"   ficam {np.sum(dentro)} de {len(xx)}, saem {np.sum(~dentro)}")
+    print(f"   removidos (tempo s: RR ms): " +
+          ", ".join(f"{t_:.1f}: {x_:.0f}" for t_, x_ in zip(tt[~dentro], xx[~dentro])))
+    # Só para conferência (o enunciado não pede): como ficam média e σ depois da seleção
+    e = estatisticas(xx[dentro])
+    print(f"   depois da seleção: média = {e['média']:.1f} ms | dp = {e['dp']:.1f} ms")
+
+# ---------------- Figura: faixa M ± 2σ e pontos removidos ----------------
+fig, axs = plt.subplots(2, 1, figsize=(13, 7), sharex=True, sharey=True)
+for ax, (nome_sinal, (tt, xx)) in zip(axs, sinais_rr.items()):
+    M = selecao[nome_sinal]["M"]
+    sigma = selecao[nome_sinal]["sigma"]
+    dentro = selecao[nome_sinal]["dentro"]
+    ax.axhspan(M - 2 * sigma, M + 2 * sigma, color="tab:green", alpha=0.12, label="faixa M ± 2σ")
+    ax.axhline(M, color="tab:green", linewidth=0.8, label=f"M = {M:.1f} ms")
+    ax.plot(tt, xx, "-", color="tab:gray", linewidth=0.6)
+    ax.plot(tt[dentro], xx[dentro], ".", color="tab:blue", markersize=4,
+            label=f"selecionados ({np.sum(dentro)})")
+    ax.plot(tt[~dentro], xx[~dentro], "o", color="tab:red", markersize=6,
+            label=f"removidos ({np.sum(~dentro)})")
+    ax.set_title(f"RR {nome_sinal}: σ = {sigma:.1f} ms, faixa {M - 2 * sigma:.0f} a {M + 2 * sigma:.0f} ms")
+    ax.set_ylabel("RR (ms)")
+    ax.legend(loc="lower right", fontsize=8, ncol=4)
+    ax.grid(True, alpha=0.3)
+axs[1].set_xlabel("Tempo (s)")
+plt.tight_layout()
+plt.savefig("rr_selecao.png", dpi=150)
+
+
+
 plt.show()
