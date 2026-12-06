@@ -2,6 +2,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 from scipy import signal
+from dsp_utils import resposta_frequencia   # nossa função (exercício 3): ganho |H(f)|
 
 # ---------------- Leitura do arquivo ----------------
 pasta = Path(__file__).parent
@@ -924,5 +925,104 @@ for ax, (titulo, serie) in zip(axs, series):
 axs[0].set_ylabel("ms")
 plt.tight_layout()
 plt.savefig("qtc_x_rr.png", dpi=150)
+
+
+# ===================== (e) Passo 1: filtro MA de 3 termos no RR =====================
+# Decisões de projeto:
+#  - Sinal RR "original" = os 292 intervalos, INCLUINDO os dois da extrassístole
+#    (é o sinal original; o efeito do ectópico faz parte da análise).
+#  - Filtro: média móvel causal de 3 termos  y[n] = (x[n] + x[n-1] + x[n-2]) / 3.
+#    Aqui a "amostragem" é 1 amostra por batimento, então frequência = ciclos/batimento.
+#  - Atraso: FIR simétrico de N coeficientes atrasa (N-1)/2 amostras -> 1 batimento.
+#    y[n] representa o batimento n-1. Corrigimos colocando y[n] no instante t_RR[n-1].
+#  - Transitório: y[0] e y[1] não têm 3 valores reais -> descartados (mode="valid").
+from dsp_utils import resposta_frequencia   # nossa função (exercício 3): ganho |H(f)|
+
+h_ma = np.ones(3) / 3
+
+# np.convolve(..., mode="valid") devolve só as saídas com os 3 termos completos:
+#   rr_filt[m] = (RR[m] + RR[m+1] + RR[m+2]) / 3        m = 0 .. 289
+# equivale ao laço:
+#   for n in range(2, len(RR_ms)):
+#       y[n] = (RR_ms[n] + RR_ms[n-1] + RR_ms[n-2]) / 3
+# A saída rr_filt[m] é a saída causal y[n] com n = m+2 (sai no instante t_RR[m+2]).
+rr_filt = np.convolve(RR_ms, h_ma, mode="valid")
+t_filt_sem_corr = t_RR[2:]          # instante em que a saída SAI do filtro (com atraso)
+t_filt = t_RR[1:-1]                 # atraso corrigido: n-1 = m+1 -> batimento do meio
+# Com a correção, cada valor filtrado é a média do batimento com seus 2 vizinhos,
+# ou seja, o mesmo que a média CENTRADA (x[n-1] + x[n] + x[n+1]) / 3.
+
+# Resposta em frequência da MA-3 (fs = 1 amostra/batimento -> f em ciclos/batimento)
+f_rr = np.linspace(0, 0.5, 201)
+ganho_ma = resposta_frequencia(h_ma, 1, f_rr)
+# teoria: |H(f)| = |1 + 2·cos(2πf)| / 3  -> 1 em f=0, 1/3 em f=1/4, 0 em f=1/3
+
+print(f"\nFiltro MA-3: {len(RR_ms)} RR originais -> {len(rr_filt)} filtrados "
+      f"(2 transitórios descartados), atraso = 1 batimento")
+
+# ---------------- Figura: RR original e filtrado ----------------
+fig, axs = plt.subplots(3, 1, figsize=(13, 10), gridspec_kw={"height_ratios": [2, 2, 1.4]})
+axs[0].plot(t_RR, RR_ms, ".-", color="tab:gray", markersize=3, linewidth=0.6, label="RR original")
+axs[0].plot(t_filt, rr_filt, "-", color="tab:blue", linewidth=1.3, label="RR filtrado (MA-3, atraso corrigido)")
+for minuto in range(1, 5):
+    axs[0].axvline(60 * minuto, color="black", linestyle="--", linewidth=0.8)
+axs[0].set_title("Intervalos RR: original e filtrado (linhas tracejadas = limites de cada minuto)")
+axs[0].set_xlabel("Tempo (s)")
+axs[0].set_ylabel("RR (ms)")
+axs[0].legend(loc="lower right", fontsize=8)
+
+zoom = (t_RR >= 28) & (t_RR <= 50)
+zf = (t_filt >= 28) & (t_filt <= 50)
+zs = (t_filt_sem_corr >= 28) & (t_filt_sem_corr <= 50)
+axs[1].plot(t_RR[zoom], RR_ms[zoom], "o-", color="tab:gray", markersize=4, linewidth=0.8, label="RR original")
+axs[1].plot(t_filt_sem_corr[zs], rr_filt[zs], "s--", color="tab:red", markersize=4, linewidth=0.9,
+            label="filtrado SEM corrigir atraso (1 batimento atrasado)")
+axs[1].plot(t_filt[zf], rr_filt[zf], "o-", color="tab:blue", markersize=4, linewidth=1.3,
+            label="filtrado COM atraso corrigido")
+axs[1].set_title("Zoom 28–50 s: extrassístole e o efeito do atraso")
+axs[1].set_xlabel("Tempo (s)")
+axs[1].set_ylabel("RR (ms)")
+axs[1].legend(loc="lower right", fontsize=8)
+
+axs[2].plot(f_rr, ganho_ma, color="tab:blue")
+for f_marca, texto in [(0.25, "respiração (~4 bat./ciclo)"), (1 / 3, "zero (3 bat./ciclo)")]:
+    axs[2].axvline(f_marca, color="tab:red", linestyle=":", linewidth=1)
+    axs[2].text(f_marca + 0.005, 0.85, texto, fontsize=8, color="tab:red")
+axs[2].set_title("Resposta em frequência da média móvel de 3 termos")
+axs[2].set_xlabel("Frequência (ciclos por batimento)")
+axs[2].set_ylabel("Ganho")
+for ax in axs:
+    ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig("rr_filtrado.png", dpi=150)
+
+# ===================== (e) Passo 2: estatísticas em 5 min e por minuto =====================
+# Decisões de projeto:
+#  - Cada valor entra no minuto do SEU batimento (para o filtrado, o instante corrigido).
+#  - Desvio padrão e variância AMOSTRAIS (ddof=1, divide por N-1).
+#  - RMS = sqrt(média(x²)). Atenção: RMS² = média² + variância(com N),
+#    então para o RR (média ~1020, dp ~40) o RMS fica quase igual à média.
+def estatisticas(x):
+    return {"média": np.mean(x),
+            "dp": np.std(x, ddof=1),
+            "variância": np.var(x, ddof=1),
+            "RMS": np.sqrt(np.mean(x ** 2))}
+
+# janelas: (rótulo, início, fim) em segundos; a última fecha em 300 s
+janelas = [("0–5 min", 0, 300)] + [(f"{m}–{m + 1} min", 60 * m, 60 * (m + 1)) for m in range(5)]
+sinais_rr = {"original": (t_RR, RR_ms), "filtrado": (t_filt, rr_filt)}
+
+tabela = {}
+for nome_sinal, (tt, xx) in sinais_rr.items():
+    for rotulo, ini, fim in janelas:
+        sel = (tt >= ini) & (tt < fim)
+        tabela[(nome_sinal, rotulo)] = (np.sum(sel), estatisticas(xx[sel]))
+
+for nome_sinal in sinais_rr:
+    print(f"\nRR {nome_sinal} (ms; variância em ms²):")
+    print(f"   {'janela':<10}{'N':>4}{'média':>9}{'dp':>8}{'variância':>11}{'RMS':>9}")
+    for rotulo, _, _ in janelas:
+        n, e = tabela[(nome_sinal, rotulo)]
+        print(f"   {rotulo:<10}{n:>4}{e['média']:>9.1f}{e['dp']:>8.1f}{e['variância']:>11.1f}{e['RMS']:>9.1f}")
 
 plt.show()
