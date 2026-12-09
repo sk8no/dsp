@@ -2,6 +2,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from pathlib import Path
 from scipy import signal
+from scipy.interpolate import CubicSpline
 from dsp_utils import resposta_frequencia   # nossa função (exercício 3): ganho |H(f)|
 
 # ---------------- Leitura do arquivo ----------------
@@ -1070,6 +1071,399 @@ axs[1].set_xlabel("Tempo (s)")
 plt.tight_layout()
 plt.savefig("rr_selecao.png", dpi=150)
 
+# ===================== (g) Passo 1: reamostragem do tacograma a 4 Hz =====================
+# Decisões de projeto:
+#  - O RR tem 1 amostra por batimento (espaçamento irregular no tempo); a FFT exige
+#    espaçamento constante. Solução padrão em variabilidade da FC: passar uma curva
+#    suave (spline cúbica) pelos pontos (t, RR) e lê-la numa grade uniforme de 4 Hz.
+#  - 4 Hz: bem acima do dobro da maior frequência de interesse (HF vai até 0,4 Hz).
+#  - Sinais: RR original e RR selecionado no item (f) (regra M ± 2σ de 5 min).
+#    Os buracos da seleção são preenchidos pela própria spline.
+#  - Mesma grade de tempo para os dois: só o trecho onde ambos têm dados (sem extrapolar).
+#  - Três sinais:
+#      original    : todos os 292 RR;
+#      selecionado : RR dentro de M ± 2σ (item f) -> o que o enunciado pede;
+#      NN          : só os 2 intervalos da extrassístole removidos (envolve_ext, do item c).
+#    A regra do (f) é cega: remove também a turbulência (fisiológica). O NN usa o que
+#    já sabemos (o ectópico achado pela correlação no item b) e mantém a turbulência.
+#    É a série "normal-a-normal" usada na prática em variabilidade da FC.
 
+fs_rr = 4.0                                                   # Hz
+sel_f = selecao["original"]["dentro"]
+series_rr = {"original": (t_RR, RR_ms),
+             "selecionado": (t_RR[sel_f], RR_ms[sel_f]),
+             "NN": (t_RR[~envolve_ext], RR_ms[~envolve_ext])}
+
+t_ini_g = max(tt[0] for tt, _ in series_rr.values())         # começa onde TODOS têm dados
+t_fim_g = min(tt[-1] for tt, _ in series_rr.values())        # termina onde TODOS têm dados
+t_unif = np.arange(t_ini_g, t_fim_g, 1 / fs_rr)              # grade uniforme a cada 0,25 s
+
+# CubicSpline(t, x) cria a curva; chamar a curva com t_unif lê os valores na grade.
+# equivale a: para cada instante da grade, achar os 2 batimentos vizinhos e
+# avaliar o polinômio de 3º grau daquele trecho (que passa pelos pontos e tem
+# derivadas contínuas nas emendas).
+rr_unif = {nome: CubicSpline(tt, xx)(t_unif) for nome, (tt, xx) in series_rr.items()}
+
+print(f"\nReamostragem a {fs_rr:.0f} Hz: {t_ini_g:.2f} a {t_fim_g:.2f} s -> {len(t_unif)} amostras")
+for nome, (tt, xx) in series_rr.items():
+    print(f"   {nome:<12}: {len(xx)} batimentos -> {len(t_unif)} amostras uniformes")
+
+# ---------------- Figura: tacograma reamostrado ----------------
+fig, axs = plt.subplots(2, 1, figsize=(13, 7.5))
+axs[0].plot(t_unif, rr_unif["original"], color="tab:gray", linewidth=0.8, label="original reamostrado (4 Hz)")
+axs[0].plot(t_unif, rr_unif["selecionado"], color="tab:blue", linewidth=0.8, label="selecionado (f) reamostrado")
+axs[0].plot(t_unif, rr_unif["NN"], "--", color="tab:green", linewidth=0.8, label="NN reamostrado")
+axs[0].plot(t_RR[~sel_f], RR_ms[~sel_f], "o", color="tab:red", markersize=5, label="RR removidos no (f)")
+axs[0].set_title("Tacograma reamostrado a 4 Hz (spline cúbica)")
+axs[0].set_xlabel("Tempo (s)")
+axs[0].set_ylabel("RR (ms)")
+axs[0].legend(loc="lower right", fontsize=8, ncol=4)
+
+zu = (t_unif >= 28) & (t_unif <= 50)
+zb = (t_RR >= 28) & (t_RR <= 50)
+axs[1].plot(t_unif[zu], rr_unif["original"][zu], ".-", color="tab:gray", markersize=2, linewidth=0.8,
+            label="original reamostrado")
+axs[1].plot(t_unif[zu], rr_unif["selecionado"][zu], ".-", color="tab:blue", markersize=2, linewidth=0.8,
+            label="selecionado (f) reamostrado")
+axs[1].plot(t_unif[zu], rr_unif["NN"][zu], ".-", color="tab:green", markersize=2, linewidth=0.8,
+            label="NN (só ectópicos removidos) reamostrado")
+axs[1].plot(t_RR[zb & sel_f], RR_ms[zb & sel_f], "o", color="black", markersize=5, label="RR (batimentos)")
+axs[1].plot(t_RR[zb & ~sel_f], RR_ms[zb & ~sel_f], "o", color="tab:red", markersize=6, label="RR removidos")
+axs[1].set_title("Zoom 28–50 s: cada ponto pequeno é uma amostra da grade de 0,25 s")
+axs[1].set_xlabel("Tempo (s)")
+axs[1].set_ylabel("RR (ms)")
+axs[1].legend(loc="lower right", fontsize=8, ncol=2)
+for ax in axs:
+    ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig("rr_reamostrado.png", dpi=150)
+
+# ===================== (g) Passo 2: periodograma (FFT dos 5 minutos) =====================
+# Decisões de projeto:
+#  - Tira a média antes (o nível ~1020 ms viraria um pico enorme em f = 0 e esconderia o resto).
+#  - Sem janela (retangular) e sem média de pedaços: é o espectro "cru". Welch vem depois.
+#  - Unidade: densidade espectral de potência (PSD) em ms²/Hz, normalizada para que a
+#    área sob a curva seja a variância do sinal (teorema de Parseval):
+#        soma(PSD) · Δf  =  variância
+#  - Faixas clássicas da variabilidade da FC: VLF < 0,04 Hz | LF 0,04–0,15 | HF 0,15–0,40.
+faixas = {"VLF": (0.0, 0.04), "LF": (0.04, 0.15), "HF": (0.15, 0.40)}
+cores_faixa = {"VLF": "tab:gray", "LF": "tab:orange", "HF": "tab:purple"}
+cores_rr = {"original": "tab:gray", "selecionado": "tab:blue", "NN": "tab:green"}
+
+def periodograma(x, fs):
+    x = x - np.mean(x)
+    N = len(x)
+    # np.fft.rfft faz o mesmo que a nossa dft_amplitude (correlação com cos e sen em
+    # cada frequência k·fs/N, de 0 até Nyquist), só que muito mais rápido e devolvendo
+    # o número complexo C - jD em vez de só sqrt(C² + D²).
+    X = np.fft.rfft(x)
+    f = np.fft.rfftfreq(N, 1 / fs)          # k·fs/N, k = 0 .. N/2
+    psd = np.abs(X) ** 2 / (fs * N)         # potência por Hz
+    psd[1:-1] = 2 * psd[1:-1]               # espectro de um lado só: soma as freq. negativas
+    return f, psd
+
+espectro_per = {nome: periodograma(x, fs_rr) for nome, x in rr_unif.items()}
+df_per = espectro_per["original"][0][1]     # resolução Δf = fs/N = 1/duração
+print(f"\nPeriodograma: N = {len(t_unif)}, Δf = {df_per:.4f} Hz (= 1 / {1 / df_per:.0f} s)")
+for nome, (f, psd) in espectro_per.items():
+    print(f"   {nome:<12}: área do espectro = {np.sum(psd) * df_per:7.1f} ms² | "
+          f"variância do sinal = {np.var(rr_unif[nome]):7.1f} ms²")
+
+# ---------------- Figura: periodogramas ----------------
+fig, axs = plt.subplots(2, 1, figsize=(13, 8), sharex=True)
+for ax, escala in zip(axs, ["linear", "log"]):
+    for nome_f, (f1, f2) in faixas.items():
+        ax.axvspan(f1, f2, color=cores_faixa[nome_f], alpha=0.08)
+        ax.text((f1 + f2) / 2, 1.0, nome_f, transform=ax.get_xaxis_transform(),
+                ha="center", va="top", fontsize=9, color=cores_faixa[nome_f])
+    for nome, (f, psd) in espectro_per.items():
+        ax.plot(f, psd, color=cores_rr[nome], linewidth=0.9, label=nome,
+                linestyle="--" if nome == "NN" else "-")
+    ax.set_yscale(escala)
+    ax.set_ylabel("PSD (ms²/Hz)")
+    ax.grid(True, alpha=0.3)
+    ax.legend(loc="upper right", fontsize=8)
+axs[0].set_title("Periodograma do RR reamostrado (escala linear)")
+axs[1].set_title("Mesmo periodograma em escala log (mostra a sujeira espalhada em alta frequência)")
+axs[1].set_xlabel("Frequência (Hz)")
+axs[1].set_xlim(0, 0.6)
+axs[1].set_ylim(1e-1, None)
+plt.tight_layout()
+plt.savefig("rr_periodograma.png", dpi=150)
+
+# ===================== (g) Passo 3: Welch (periodograma promediado) =====================
+# Por que o periodograma é serrilhado (não tem nada a ver com a reamostragem a 4 Hz):
+#  - O RR tem uma parte aleatória. Cada barra do periodograma é |X(f)|² de UMA realização,
+#    como medir uma vez só: o desvio padrão de cada barra é do tamanho do próprio valor.
+#  - Com mais dados (N maior) as barras ficam mais finas, mas cada uma continua sendo
+#    uma estimativa sozinha -> o serrilhado não diminui.
+#  - Welch: corta em K pedaços, calcula o periodograma de cada um e faz a MÉDIA.
+#    Como na promediação dos batimentos (item b): ruído da estimativa cai ~ 1/sqrt(K).
+#  - Custo: cada pedaço é mais curto -> resolução pior (Δf = 1 / duração do pedaço).
+#
+# Decisões de projeto:
+#  - Pedaços de 512 amostras = 128 s (Δf = 1/128 ≈ 0,008 Hz), sobreposição de 50% -> 3 pedaços.
+#    Motivo: o LF começa em 0,04 Hz (ciclos de 25 s). Pedaços curtos (32 ou 64 s) têm
+#    poucos ciclos de LF e o pico grande do VLF "vaza" para as primeiras barras do LF.
+#    ~2 min é o mínimo prático citado para LF; a regra mais rígida (janela ~10x o período
+#    da menor frequência = 250 s) nenhum pedaço satisfaz: só o registro inteiro.
+#    O efeito do tamanho do pedaço é mostrado no passo 3b (só para o NN).
+#  - Janela de Hann em cada pedaço (as bordas do pedaço vão a zero suavemente; corte
+#    seco espalharia potência para frequências vizinhas - vazamento espectral).
+#  - VLF (< 0,04 Hz) não é confiável em 5 min: não entra nas comparações.
+#  - Quantos pedaços? Não há número oficial. Cada barra segue uma qui-quadrado com 2K graus
+#    de liberdade; intervalo de confiança de 95% para o valor verdadeiro de cada barra:
+#        K = 1  (periodograma) : 0,27x a 39x  o valor estimado
+#        K = 3  (128 s, aqui)  : 0,42x a 4,9x
+#        K = 8  (64 s)         : 0,55x a 2,3x
+#        K = 17 (32 s)         : 0,65x a 1,7x
+#    (scipy.stats.chi2: 2K / chi2.ppf(0,975, 2K)  e  2K / chi2.ppf(0,025, 2K))
+#    Ganho grande de 1 para 3, bom até ~8 (padrão do pwelch do MATLAB), depois cai com sqrt(K).
+#    Em variabilidade da FC o TAMANHO do pedaço é imposto pelo LF; K é o que sobra
+#    (5 min / pedaços de 128 s -> só 3). Esse dilema é o argumento para o AR (passo 4).
+n_seg = 512
+n_sobre = n_seg // 2
+n_seg_demo = 256         # só para a demonstração com ruído branco (8 pedaços, efeito mais visível)
+
+# ---- Demonstração com ruído branco (espectro verdadeiro é PLANO e conhecido) ----
+# Ruído branco de variância 1 amostrado a 4 Hz: PSD de um lado = 2·σ²/fs = 0,5 /Hz em tudo.
+gerador = np.random.default_rng(0)
+ruido_teste = gerador.normal(0, 1, len(t_unif))
+f_rt, p_rt = periodograma(ruido_teste, fs_rr)
+f_wt, w_rt = signal.welch(ruido_teste, fs_rr, window="hann", nperseg=n_seg_demo, noverlap=n_seg_demo // 2)
+n_pedacos_demo = (len(t_unif) - n_seg_demo) // (n_seg_demo // 2) + 1
+print(f"\nRuído branco (PSD verdadeira = 0,5 em todas as frequências):")
+print(f"   periodograma: média = {np.mean(p_rt[1:-1]):.2f} | desvio entre barras = {np.std(p_rt[1:-1]):.2f}")
+print(f"   Welch       : média = {np.mean(w_rt[1:-1]):.2f} | desvio entre barras = {np.std(w_rt[1:-1]):.2f}")
+
+# ---- Welch nas três séries de RR ----
+# signal.welch faz: para cada pedaço -> tira a média, multiplica pela janela de Hann,
+# periodograma; depois média dos periodogramas. Equivale ao laço:
+#   for ini in range(0, N - n_seg + 1, n_seg - n_sobre):
+#       pedaco = x[ini:ini + n_seg]; ... soma += periodograma(janela * (pedaco - média))
+#   psd = soma / número de pedaços   (com correção da energia da janela)
+espectro_welch = {nome: signal.welch(x, fs_rr, window="hann", nperseg=n_seg, noverlap=n_sobre)
+                  for nome, x in rr_unif.items()}
+n_pedacos = (len(t_unif) - n_seg) // (n_seg - n_sobre) + 1
+df_w = espectro_welch["original"][0][1]
+print(f"\nWelch: pedaços de {n_seg} amostras ({n_seg / fs_rr:.0f} s), 50% sobreposição, "
+      f"{n_pedacos} pedaços, Δf = {df_w:.4f} Hz")
+
+def potencias_faixa(f, psd):
+    # área sob a PSD em cada faixa (retângulos de largura Δf) = variância naquela faixa
+    df = f[1] - f[0]
+    p = {nome_f: np.sum(psd[(f >= f1) & (f < f2)]) * df for nome_f, (f1, f2) in faixas.items()}
+    p["total"] = np.sum(psd) * df
+    p["LF/HF"] = p["LF"] / p["HF"]
+    return p
+
+pot_welch = {nome: potencias_faixa(f, psd) for nome, (f, psd) in espectro_welch.items()}
+print(f"   {'série':<12}{'LF (ms²)':>10}{'HF (ms²)':>10}{'LF/HF':>8}{'total (ms²)':>13}")
+for nome, p in pot_welch.items():
+    print(f"   {nome:<12}{p['LF']:>10.1f}{p['HF']:>10.1f}{p['LF/HF']:>8.2f}{p['total']:>13.1f}")
+
+# ---------------- Figura 1: por que promediar (ruído branco) ----------------
+fig, ax = plt.subplots(figsize=(13, 4))
+ax.plot(f_rt, p_rt, color="tab:gray", linewidth=0.6, label="periodograma (1 estimativa por barra)")
+ax.plot(f_wt, w_rt, "o-", color="tab:blue", markersize=3, linewidth=1.2,
+        label=f"Welch ({n_pedacos_demo} pedaços de {n_seg_demo / fs_rr:.0f} s promediados)")
+ax.axhline(0.5, color="tab:red", linestyle="--", label="espectro verdadeiro (0,5)")
+ax.set_title("Ruído branco: o espectro verdadeiro é plano, mas o periodograma é serrilhado")
+ax.set_xlabel("Frequência (Hz)")
+ax.set_ylabel("PSD (1/Hz)")
+ax.legend(loc="upper right", fontsize=8)
+ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig("welch_ruido_branco.png", dpi=150)
+
+# ---------------- Figura 2: Welch das três séries de RR ----------------
+fig, axs = plt.subplots(2, 1, figsize=(13, 8), sharex=True)
+for ax, escala in zip(axs, ["linear", "log"]):
+    for nome_f, (f1, f2) in faixas.items():
+        ax.axvspan(f1, f2, color=cores_faixa[nome_f], alpha=0.08)
+        ax.text((f1 + f2) / 2, 1.0, nome_f, transform=ax.get_xaxis_transform(),
+                ha="center", va="top", fontsize=9, color=cores_faixa[nome_f])
+    f, psd = espectro_per["NN"]
+    ax.plot(f, psd, color="tab:green", linewidth=0.5, alpha=0.3, label="periodograma NN (fundo)")
+    for nome, (f, psd) in espectro_welch.items():
+        ax.plot(f, psd, color=cores_rr[nome], linewidth=1.5, label=f"Welch {nome}",
+                linestyle="--" if nome == "NN" else "-")
+    ax.set_yscale(escala)
+    ax.set_ylabel("PSD (ms²/Hz)")
+    ax.grid(True, alpha=0.3)
+    ax.legend(loc="upper right", fontsize=8)
+axs[0].set_title(f"Welch: pedaços de {n_seg / fs_rr:.0f} s, Hann, 50% sobreposição (escala linear)")
+axs[1].set_title("Mesmo espectro em escala log")
+axs[1].set_xlabel("Frequência (Hz)")
+axs[1].set_xlim(0, 0.6)
+axs[1].set_ylim(1e-1, None)
+plt.tight_layout()
+plt.savefig("rr_welch.png", dpi=150)
+
+# ===================== (g) Passo 3b: efeito do tamanho do pedaço (só NN) =====================
+# Pedaços de 32, 64 e 128 s (Welch, Hann, 50%) e o periodograma do registro inteiro (297 s).
+# Mostra o dilema do Welch: pedaço curto -> muitas médias (curva lisa), mas LF ruim;
+# pedaço longo -> LF melhor, mas poucas médias (volta o serrilhado).
+tamanhos_s = [32, 64, 128]
+cores_tam = {32: "tab:red", 64: "tab:orange", 128: "tab:blue"}
+estudo_nn = {}
+for dur in tamanhos_s:
+    ns = int(dur * fs_rr)
+    f, psd = signal.welch(rr_unif["NN"], fs_rr, window="hann", nperseg=ns, noverlap=ns // 2)
+    estudo_nn[f"Welch {dur} s"] = (f, psd, (len(t_unif) - ns) // (ns // 2) + 1)
+f, psd = espectro_per["NN"]
+estudo_nn["periodograma 297 s"] = (f, psd, 1)
+
+print("\nNN: efeito do tamanho do pedaço")
+print(f"   {'método':<20}{'pedaços':>8}{'Δf (Hz)':>9}{'ciclos de 25 s':>16}{'LF':>8}{'HF':>8}{'LF/HF':>7}")
+for nome, (f, psd, K) in estudo_nn.items():
+    p = potencias_faixa(f, psd)
+    dur_ped = 1 / f[1]
+    print(f"   {nome:<20}{K:>8}{f[1]:>9.4f}{dur_ped / 25:>16.1f}{p['LF']:>8.1f}{p['HF']:>8.1f}{p['LF/HF']:>7.2f}")
+
+fig, ax = plt.subplots(figsize=(13, 5))
+for nome_f, (f1, f2) in faixas.items():
+    ax.axvspan(f1, f2, color=cores_faixa[nome_f], alpha=0.08)
+    ax.text((f1 + f2) / 2, 1.0, nome_f, transform=ax.get_xaxis_transform(),
+            ha="center", va="top", fontsize=9, color=cores_faixa[nome_f])
+f, psd, _ = estudo_nn["periodograma 297 s"]
+ax.plot(f, psd, color="tab:gray", linewidth=0.5, alpha=0.6, label="periodograma 297 s (1 estimativa)")
+for dur in tamanhos_s:
+    f, psd, K = estudo_nn[f"Welch {dur} s"]
+    ax.plot(f, psd, "o-", color=cores_tam[dur], markersize=3, linewidth=1.3,
+            label=f"Welch {dur} s ({K} pedaços, Δf = {f[1]:.3f} Hz)")
+ax.set_yscale("log")
+ax.set_xlim(0, 0.5)
+ax.set_ylim(1e1, 1e5)
+ax.set_title("NN: espectro de Welch com pedaços de 32, 64 e 128 s")
+ax.set_xlabel("Frequência (Hz)")
+ax.set_ylabel("PSD (ms²/Hz)")
+ax.legend(loc="upper right", fontsize=8)
+ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig("rr_welch_tamanhos_nn.png", dpi=150)
+
+# ===================== (g) Passo 4: espectro AR (autorregressivo) =====================
+# Ideia: em vez de medir cada barra do espectro, supor um MODELO para o sinal:
+#     x[n] = a1·x[n-1] + a2·x[n-2] + ... + ap·x[n-p] + e[n]       (e[n] = ruído branco, var σ²)
+# Cada amostra é prevista pelas p anteriores; o que sobra (e[n]) é imprevisível.
+# Isso é um filtro IIR só com polos, H(z) = 1 / (1 - a1·z^-1 - ... - ap·z^-p),
+# excitado por ruído branco (mesma família do notch do exercício 4). Logo o espectro é:
+#     PSD(f) = σ² · |H(f)|²     (×2/fs para espectro de um lado em ms²/Hz)
+# Cada par de polos perto do círculo unitário vira um pico (respiração, Mayer...).
+#
+# Decisões de projeto:
+#  - Estimação dos coeficientes por Yule-Walker: usa a AUTOCORRELAÇÃO do sinal (exercício 1).
+#    Multiplicando o modelo por x[n-k] e tirando a média, sai um sistema linear:
+#        r[k] = a1·r[k-1] + a2·r[k-2] + ... + ap·r[k-p]      k = 1 .. p
+#    A matriz desse sistema é de Toeplitz (diagonais constantes: r[0], r[1], ...),
+#    resolvida por scipy.linalg.solve_toeplitz.  σ² = r[0] - soma(ak·r[k]).
+#  - Usa os 5 minutos INTEIROS de uma vez (bom para LF) e a curva sai lisa porque o
+#    espectro inteiro depende de só p coeficientes (não há barras independentes).
+#  - Ordem p: critério de Akaike (AIC = N·ln(σ²) + 2p): σ² cai com p (ajusta melhor),
+#    o termo 2p penaliza parâmetros demais. Testamos p = 8 a 64; o mínimo fica em 20–24.
+#    Usamos p = 24 para as três séries (o efeito da ordem é mostrado para o NN).
+#    Ressalva: a 4 Hz as amostras vizinhas da spline são muito parecidas, o que pede
+#    ordem alta para "enxergar" 10 s de memória (24 amostras = 6 s).
+from scipy.linalg import solve_toeplitz
+
+def ar_yule_walker(x, p):
+    x = x - np.mean(x)
+    N = len(x)
+    # autocorrelação (estimador com divisão por N), equivale a:
+    #   for k in range(p+1): r[k] = soma(x[n]·x[n+k]) / N
+    r = np.array([np.sum(x[:N - k] * x[k:]) / N for k in range(p + 1)])
+    a = solve_toeplitz(r[:p], r[1:p + 1])        # coeficientes a1..ap
+    sigma2 = r[0] - np.dot(a, r[1:p + 1])        # variância do erro de previsão
+    return a, sigma2
+
+def psd_ar(a, sigma2, fs, f):
+    # freqz calcula H(f) = B/A com B = [1] e A = [1, -a1, ..., -ap] (como no exercício 4)
+    _, H = signal.freqz([1], np.r_[1, -a], worN=f, fs=fs)
+    return 2 * sigma2 / fs * np.abs(H) ** 2
+
+ordem_ar = 24
+f_ar = np.linspace(0, fs_rr / 2, 2001)          # grade fina: o AR é uma fórmula contínua em f
+
+# ---- escolha da ordem (AIC) ----
+ordens = [8, 12, 16, 20, 24, 32, 48, 64]
+print("\nAR (Yule-Walker): escolha da ordem pelo AIC")
+print(f"   {'p':>4}" + "".join(f"{nome:>14}" for nome in rr_unif))
+aic = {nome: [] for nome in rr_unif}
+for p in ordens:
+    linha = f"   {p:>4}"
+    for nome, x in rr_unif.items():
+        _, s2 = ar_yule_walker(x, p)
+        aic[nome].append(len(x) * np.log(s2) + 2 * p)
+        linha += f"{aic[nome][-1]:>14.1f}"
+    print(linha)
+for nome in rr_unif:
+    print(f"   menor AIC {nome}: p = {ordens[int(np.argmin(aic[nome]))]}")
+
+# ---- espectro AR das três séries ----
+espectro_ar = {}
+for nome, x in rr_unif.items():
+    a, s2 = ar_yule_walker(x, ordem_ar)
+    espectro_ar[nome] = (f_ar, psd_ar(a, s2, fs_rr, f_ar))
+pot_ar = {nome: potencias_faixa(f, psd) for nome, (f, psd) in espectro_ar.items()}
+
+print(f"\nComparação Welch (128 s) x AR (p = {ordem_ar}):")
+print(f"   {'série':<12}{'LF Welch':>10}{'LF AR':>8}{'HF Welch':>10}{'HF AR':>8}{'LF/HF W':>9}{'LF/HF AR':>10}")
+for nome in rr_unif:
+    w, r = pot_welch[nome], pot_ar[nome]
+    print(f"   {nome:<12}{w['LF']:>10.1f}{r['LF']:>8.1f}{w['HF']:>10.1f}{r['HF']:>8.1f}"
+          f"{w['LF/HF']:>9.2f}{r['LF/HF']:>10.2f}")
+    print(f"   {'':<12}área AR = {r['total']:.1f} ms² | variância = {np.var(rr_unif[nome]):.1f} ms²")
+
+# ---------------- Figura 1: AR das três séries (Welch ao fundo) ----------------
+fig, axs = plt.subplots(2, 1, figsize=(13, 8), sharex=True)
+for ax, escala in zip(axs, ["linear", "log"]):
+    for nome_f, (f1, f2) in faixas.items():
+        ax.axvspan(f1, f2, color=cores_faixa[nome_f], alpha=0.08)
+        ax.text((f1 + f2) / 2, 1.0, nome_f, transform=ax.get_xaxis_transform(),
+                ha="center", va="top", fontsize=9, color=cores_faixa[nome_f])
+    for nome in rr_unif:
+        f, psd = espectro_welch[nome]
+        ax.plot(f, psd, color=cores_rr[nome], linewidth=0.6, alpha=0.4)
+        f, psd = espectro_ar[nome]
+        ax.plot(f, psd, color=cores_rr[nome], linewidth=1.8, label=f"AR {nome}",
+                linestyle="--" if nome == "NN" else "-")
+    ax.set_yscale(escala)
+    ax.set_ylabel("PSD (ms²/Hz)")
+    ax.grid(True, alpha=0.3)
+    ax.legend(loc="upper right", fontsize=8)
+axs[0].set_title(f"Espectro AR (Yule-Walker, p = {ordem_ar}); linhas finas = Welch 128 s")
+axs[1].set_title("Mesmo espectro em escala log")
+axs[1].set_xlabel("Frequência (Hz)")
+axs[1].set_xlim(0, 0.6)
+axs[1].set_ylim(1e0, None)
+plt.tight_layout()
+plt.savefig("rr_ar.png", dpi=150)
+
+# ---------------- Figura 2: efeito da ordem (NN) e AIC ----------------
+fig, axs = plt.subplots(1, 2, figsize=(14, 4.5), gridspec_kw={"width_ratios": [3, 1]})
+for nome_f, (f1, f2) in faixas.items():
+    axs[0].axvspan(f1, f2, color=cores_faixa[nome_f], alpha=0.08)
+f, psd = espectro_per["NN"]
+axs[0].plot(f, psd, color="tab:gray", linewidth=0.5, alpha=0.5, label="periodograma NN")
+for p, cor in zip([8, 16, 24, 64], ["tab:red", "tab:orange", "tab:green", "tab:purple"]):
+    a, s2 = ar_yule_walker(rr_unif["NN"], p)
+    axs[0].plot(f_ar, psd_ar(a, s2, fs_rr, f_ar), color=cor, linewidth=1.4, label=f"AR p = {p}")
+axs[0].set_yscale("log")
+axs[0].set_xlim(0, 0.5)
+axs[0].set_ylim(1e1, 1e5)
+axs[0].set_title("NN: efeito da ordem do modelo AR")
+axs[0].set_xlabel("Frequência (Hz)")
+axs[0].set_ylabel("PSD (ms²/Hz)")
+axs[0].legend(loc="upper right", fontsize=8)
+for nome in rr_unif:
+    axs[1].plot(ordens, aic[nome] - np.min(aic[nome]), "o-", color=cores_rr[nome], markersize=4, label=nome)
+axs[1].set_title("AIC (relativo ao mínimo)")
+axs[1].set_xlabel("ordem p")
+axs[1].legend(fontsize=8)
+for ax in axs:
+    ax.grid(True, alpha=0.3)
+plt.tight_layout()
+plt.savefig("rr_ar_ordem.png", dpi=150)
 
 plt.show()
