@@ -4,13 +4,18 @@ Roda os itens em ordem. Cada item grava as suas figuras (e tabelas, quando houve
 na própria pasta e imprime um resumo dos resultados.
 """
 
+import sys
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from item_a import utils as utils_a
+# O dsp_utils.py fica na raiz do repositório (compartilhado com os outros exercícios):
+# põe a pasta de cima no caminho de busca do Python antes de importar os itens.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from item_a import utils as utils_a  # noqa: E402  (imports depois do ajuste do caminho)
 from item_b import utils as utils_b
 from item_c import utils as utils_c
 from item_d import utils as utils_d
@@ -24,8 +29,13 @@ for item in "abcdefg":
 dir_a, dir_b, dir_c, dir_d, dir_e, dir_f, dir_g = (pasta / f"item_{i}" for i in "abcdefg")
 
 # ===================== Item a: leitura e interpolação para 4000 amostras/s =====================
-t, canais, fs = utils_a.carregar_ecg(pasta / "ECG_XYZ.txt")
+t, canais, fs, t_arquivo = utils_a.carregar_ecg(pasta / "ECG_XYZ.txt")
 print(f"{len(t)} amostras | fs = {fs:.0f} Hz | duração = {len(t) / fs:.1f} s ({len(t) / fs / 60:.1f} min)")
+
+# Antes de processar: olhar os dados carregados e o espectro, para decidir se é preciso filtrar
+qualidade = utils_a.verificar_qualidade(t_arquivo, canais, fs)
+utils_a.plotar_qualidade(t, canais, qualidade, fs, dir_a / "ecg_qualidade.png")         # testes no tempo
+utils_a.plotar_espectro(canais, fs, qualidade, dir_a / "ecg_espectro.png")             # testes em frequência
 
 L = 4                                     # fator de interpolação
 fs_novo = fs * L
