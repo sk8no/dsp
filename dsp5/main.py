@@ -34,7 +34,8 @@ print(f"{len(t)} amostras | fs = {fs:.0f} Hz | duração = {len(t) / fs:.1f} s (
 
 # Antes de processar: olhar os dados carregados e o espectro, para decidir se é preciso filtrar
 qualidade = utils_a.verificar_qualidade(t_arquivo, canais, fs)
-utils_a.plotar_qualidade(t, canais, qualidade, fs, dir_a / "ecg_qualidade.png")         # testes no tempo
+sqi = utils_a.calcular_indices_qualidade(canais, fs)                                    # índices de qualidade
+utils_a.plotar_qualidade(t, canais, qualidade, sqi, fs, dir_a / "ecg_qualidade.png")    # testes no tempo
 utils_a.plotar_espectro(canais, fs, qualidade, dir_a / "ecg_espectro.png")             # testes em frequência
 
 L = 4                                     # fator de interpolação

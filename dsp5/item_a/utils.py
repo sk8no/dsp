@@ -2,7 +2,7 @@
 
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy import signal
+from scipy import signal, stats
 from scipy.ndimage import median_filter
 from scipy.signal import find_peaks
 
@@ -180,7 +180,89 @@ def verificar_qualidade(t_arquivo, canais, fs, duracao_saturacao=0.010, duracao_
     return resultado
 
 
-def plotar_qualidade(t, canais, qualidade, fs, arquivo):
+# Índices de qualidade de sinal (SQI) clássicos da literatura de ECG, com os critérios
+# de "trecho bom" usados como referência (o de linha de base foi adaptado, ver abaixo).
+CRITERIOS_SQI = {
+    "kSQI": ("curtose > 5", lambda v: v > 5),
+    "pSQI": ("0,5 a 0,8", lambda v: (v >= 0.5) & (v <= 0.8)),
+    "basSQI": ("≥ 0,95", lambda v: v >= 0.95),
+    "bSQI": ("≥ 0,9", lambda v: v >= 0.9),
+}
+
+
+def _detectar_qrs_energia(x, fs):
+    """Detector 1 (para o bSQI): energia da derivada suavizada em 40 ms, num só canal."""
+    d = np.zeros(len(x))
+    d[1:-1] = (x[2:] - x[:-2]) / 2
+    e = np.convolve(d ** 2, np.ones(int(0.040 * fs)) / int(0.040 * fs), mode="same")
+    n_bloco = int(2 * fs)
+    maximos = [e[i:i + n_bloco].max() for i in range(0, len(e) - n_bloco, n_bloco)]
+    picos, _ = find_peaks(e, height=0.3 * np.median(maximos), distance=int(0.25 * fs))
+    return picos
+
+
+def _detectar_qrs_banda(x, fs):
+    """Detector 2 (para o bSQI): módulo do sinal filtrado em 5 a 25 Hz, num só canal."""
+    b, a = signal.butter(3, [5, 25], btype="bandpass", fs=fs)
+    y = np.abs(signal.filtfilt(b, a, x))
+    n_bloco = int(2 * fs)
+    maximos = [y[i:i + n_bloco].max() for i in range(0, len(y) - n_bloco, n_bloco)]
+    picos, _ = find_peaks(y, height=0.3 * np.median(maximos), distance=int(0.25 * fs))
+    return picos
+
+
+def calcular_indices_qualidade(canais, fs, duracao_janela=10.0, limite_base=0.5, tolerancia=0.150):
+    """Calcula índices de qualidade de sinal (SQI) em janelas de tempo, por canal.
+
+    Índices (todos calculados em janelas de 10 s):
+    - kSQI: curtose do sinal. O ECG limpo é "pontudo" (QRS altos e estreitos sobre uma
+      linha quase parada), com curtose alta; ruído e artefato baixam a curtose.
+    - pSQI: potência de 5 a 15 Hz dividida pela de 5 a 40 Hz. Mede se a energia está
+      na faixa do QRS; ruído muscular (alta frequência) ou falta de QRS mudam a razão.
+    - basSQI: 1 - (potência abaixo do limite / potência de 0 a 40 Hz). Perto de 1 =
+      pouca deriva de linha de base. Na literatura o limite é 1 Hz; aqui foi adaptado
+      para 0,5 Hz, porque com FC de ~59 bpm o fundamental do batimento (~0,98 Hz) cai
+      abaixo de 1 Hz e seria contado como "linha de base".
+    - bSQI: concordância entre dois detectores de QRS diferentes (energia da derivada
+      e passa-faixa de 5 a 25 Hz): batimentos em comum / total de batimentos distintos,
+      com tolerância de 150 ms. Se dois métodos diferentes concordam, o trecho é confiável.
+
+    Args:
+        canais: Dicionário {"X", "Y", "Z"}.
+        fs: Frequência de amostragem, em Hz.
+        duracao_janela: Duração de cada janela, em segundos.
+        limite_base: Limite superior da faixa de linha de base do basSQI, em Hz.
+        tolerancia: Tolerância para casar batimentos dos dois detectores, em segundos.
+
+    Returns:
+        Dicionário com "inicio_janelas" (s), "duracao_janela" e, por canal, um dicionário
+        de índice para o vetor de valores por janela.
+    """
+    n_janela = int(duracao_janela * fs)
+    n_tol = int(tolerancia * fs)
+    inicios = np.arange(0, len(next(iter(canais.values()))) - n_janela + 1, n_janela)
+    resultado = {"inicio_janelas": inicios / fs, "duracao_janela": duracao_janela}
+    for nome, x in canais.items():
+        p1, p2 = _detectar_qrs_energia(x, fs), _detectar_qrs_banda(x, fs)
+        indices = {k: np.zeros(len(inicios)) for k in CRITERIOS_SQI}
+        for j, i in enumerate(inicios):
+            w = x[i:i + n_janela]
+            # Welch com a janela inteira num pedaço só: resolução de 0,1 Hz (separa 0,5 Hz)
+            f, P = signal.welch(w - np.mean(w), fs, nperseg=n_janela)
+            indices["kSQI"][j] = stats.kurtosis(w, fisher=False)
+            indices["pSQI"][j] = P[(f >= 5) & (f <= 15)].sum() / P[(f >= 5) & (f <= 40)].sum()
+            indices["basSQI"][j] = 1 - P[f <= limite_base].sum() / P[f <= 40].sum()
+            q1 = p1[(p1 >= i) & (p1 < i + n_janela)]
+            q2 = p2[(p2 >= i) & (p2 < i + n_janela)]
+            # batimentos do detector 1 que têm um par no detector 2 (até 150 ms)
+            comuns = sum(np.min(np.abs(q2 - b)) <= n_tol for b in q1) if len(q2) else 0
+            total = len(q1) + len(q2) - comuns
+            indices["bSQI"][j] = comuns / total if total else np.nan
+        resultado[nome] = indices
+    return resultado
+
+
+def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo):
     """Salva o sinal carregado com os problemas marcados e um quadro com os testes.
 
     Marcas no gráfico: linha de base estimada (preto), amostras saturadas (vermelho),
@@ -190,17 +272,19 @@ def plotar_qualidade(t, canais, qualidade, fs, arquivo):
         t: Eixo de tempo, em segundos.
         canais: Dicionário {"X", "Y", "Z"}.
         qualidade: Saída de ``verificar_qualidade``.
+        sqi: Saída de ``calcular_indices_qualidade`` (vira uma faixa colorida embaixo:
+            verde = janela dentro do critério, vermelho = fora).
         fs: Frequência de amostragem, em Hz.
         arquivo: Caminho do PNG.
     """
     nomes = list(canais)
     res = qualidade["canais"]
-    fig = plt.figure(figsize=(19, 9))
-    grade = fig.add_gridspec(3, 2, width_ratios=[2.6, 1])
-    eixos = [fig.add_subplot(grade[i, 0]) for i in range(3)]
+    fig = plt.figure(figsize=(19, 11.5))
+    grade = fig.add_gridspec(4, 2, width_ratios=[2.6, 1], height_ratios=[1, 1, 1, 0.9])
+    eixos = [fig.add_subplot(grade[i, 0]) for i in range(4)]
     for ax in eixos[1:]:
         ax.sharex(eixos[0])
-    for ax, nome in zip(eixos, nomes):
+    for ax, nome in zip(eixos[:3], nomes):
         x, r = canais[nome], res[nome]
         ax.plot(t, x, color=CORES[nome], linewidth=0.4, label=f"canal {nome}")
         ax.plot(t, r["linha_base"], color="black", linewidth=1, label="linha de base estimada (< 0,5 Hz)")
@@ -217,7 +301,25 @@ def plotar_qualidade(t, canais, qualidade, fs, arquivo):
         ax.set_ylabel("Amplitude")
         ax.legend(loc="upper right", fontsize=7)
         ax.grid(True, alpha=0.3)
-    eixos[-1].set_xlabel("Tempo (s)")
+    # Faixa dos SQI: uma linha por (canal, índice), uma coluna por janela; verde = ok
+    from matplotlib.colors import ListedColormap
+    rotulos, mapa = [], []
+    for nome in nomes:
+        for k, (_, ok) in CRITERIOS_SQI.items():
+            rotulos.append(f"{nome} {k}")
+            mapa.append(ok(sqi[nome][k]).astype(float))
+    ini, dur = sqi["inicio_janelas"], sqi["duracao_janela"]
+    eixos[3].imshow(np.array(mapa), aspect="auto", interpolation="nearest",
+                    cmap=ListedColormap(["#e06666", "#93c47d"]), vmin=0, vmax=1,
+                    extent=[ini[0], ini[-1] + dur, len(rotulos) - 0.5, -0.5])
+    eixos[3].set_yticks(range(len(rotulos)))
+    eixos[3].set_yticklabels(rotulos, fontsize=7)
+    for lin in (3.5, 7.5):
+        eixos[3].axhline(lin, color="white", linewidth=2)
+    eixos[3].set_title(f"Índices de qualidade em janelas de {dur:.0f} s "
+                       "(verde: dentro do critério, vermelho: fora)", loc="left", fontsize=10)
+    eixos[3].set_xlabel("Tempo (s)")
+    eixos[3].set_xlim(t[0], t[-1])                   # a última janela incompleta fica sem cor
 
     # Quadro com os testes: uma linha por teste, uma coluna por canal
     def fmt(v, casas=2):
@@ -230,13 +332,18 @@ def plotar_qualidade(t, canais, qualidade, fs, arquivo):
         ("Resolução (passo)", [fmt(res[n]["resolucao"], 3) for n in nomes]),
         ("Linha de base: faixa", [fmt(res[n]["faixa_base"]) for n in nomes]),
     ]
+    # SQI: mediana das janelas e quantas janelas estão dentro do critério
+    for k, (texto, ok) in CRITERIOS_SQI.items():
+        linhas.append((f"{k} ({texto})", [
+            f"{fmt(np.nanmedian(sqi[n][k]), 2)} | {int(np.sum(ok(sqi[n][k])))}/{len(sqi[n][k])}"
+            for n in nomes]))
     alerta = {"Valores inválidos (NaN)", "Amostras saturadas", "Trechos parados (≥ 20 ms)",
               "Blocos com salto brusco"}
     ax_t = fig.add_subplot(grade[:, 1])
     ax_t.axis("off")
     tabela = ax_t.table(cellText=[[nome_t] + vals for nome_t, vals in linhas],
                         colLabels=["Teste"] + nomes, loc="upper center", cellLoc="center",
-                        colWidths=[0.52, 0.16, 0.16, 0.16])
+                        colWidths=[0.40, 0.20, 0.20, 0.20])
     tabela.auto_set_font_size(False)
     tabela.set_fontsize(9)
     tabela.scale(1, 1.8)
@@ -247,13 +354,17 @@ def plotar_qualidade(t, canais, qualidade, fs, arquivo):
             cel.set_text_props(ha="left")
         elif linhas[lin - 1][0] in alerta and cel.get_text().get_text() != "0":
             cel.set_facecolor("#f4b6b6")              # destaca o que encontrou problema
+        elif "|" in cel.get_text().get_text():
+            bons, total = cel.get_text().get_text().split("|")[1].split("/")
+            if int(bons) < int(total):
+                cel.set_facecolor("#f4b6b6")          # algum SQI fora do critério
     a = qualidade["amostragem"]
     texto = "Amostragem (coluna de tempo):\n" + "\n".join(
         f"   {c} passos de {fmt(p * 1000, 1)} ms" for p, c in zip(a["passos"], a["contagens"]))
     texto += (f"\n   fs pela coluna = {fmt(a['fs_coluna'], 2)} Hz (nominal {fs} Hz)"
               f"\n   duração: {fmt(a['duracao_coluna'], 3)} s pela coluna, "
               f"{fmt(a['duracao_indice'], 3)} s pelo índice")
-    ax_t.text(0.0, 0.52, texto, transform=ax_t.transAxes, fontsize=9, va="top", family="monospace")
+    ax_t.text(0.0, 0.42, texto, transform=ax_t.transAxes, fontsize=9, va="top", family="monospace")
     ax_t.set_title("Verificações no tempo", fontsize=11)
     plt.tight_layout()
     fig.savefig(arquivo, dpi=150)
