@@ -42,13 +42,11 @@ print(f"{len(t)} amostras | fs = {fs:.0f} Hz | duração = {len(t) / fs:.1f} s (
 # Antes de processar: olhar os dados carregados e o espectro, para decidir se é preciso filtrar
 qualidade = utils_a.verificar_qualidade(t_arquivo, canais, fs)
 sqi = utils_a.calcular_indices_qualidade(canais, fs)                                    # índices de qualidade
-
-# Máscara: amostras saturadas + uma folga (o sinal não é alterado; usada mais adiante)
+# Máscara: amostras saturadas + uma folga (o sinal não é alterado; usada mais adiante).
+# A figura no tempo vem primeiro e mostra o sinal carregado, como a de frequência logo abaixo.
 mascara = utils_a.criar_mascara(qualidade, len(t), fs, MASCARA_FOLGA)
 print("Máscara (não confiável): " + " | ".join(f"{n} {m.sum() / fs:.2f} s" for n, m in mascara.items()))
 utils_a.plotar_qualidade(t, canais, qualidade, sqi, fs, dir_a / "ecg_qualidade.png", mascara)  # testes no tempo
-# (daqui em diante, "canais" é o sinal sem a rede, e é ele que as figuras mostram)
-
 utils_a.plotar_espectro(canais, fs, qualidade, dir_a / "ecg_espectro.png")             # testes em frequência
 
 # ---- Filtro da rede elétrica: cancelador adaptativo LMS (Módulo G) ----
@@ -79,6 +77,7 @@ if f_rede is not None:
         f"{n} {r['rede_db'][round(f_rede / 10) * 10]:.1f}" for n, r in qualidade_limpo["canais"].items())
         + " dB acima da vizinhança")
 
+# (daqui em diante, "canais" é o sinal sem a rede, e é ele que as figuras mostram)
 
 L = 4                                     # fator de interpolação
 fs_novo = fs * L
@@ -138,22 +137,31 @@ utils_b.plotar_alinhamento_exemplo(canais_4k, marcas_4k, t_4k, alinhamento, qrs_
 
 # ---- Passo 4: rejeição ----
 limiar_rho, fator_rms = 0.98, 2.5
-rejeicao = utils_b.rejeitar(quadros_alinhados, rho_melhor, limiar_rho, fator_rms)
+t_bat_enq = t_4k[marcas_4k]               # instante de cada batimento enquadrado (s)
+t_bat_alin = t_4k[marcas_alinhadas]       # instante depois do alinhamento (janela de cada batimento)
+mascarados, ms_mascarados = utils_b.batimentos_mascarados(mascara, t_bat_alin, antes, depois, fs)
+# Decisões manuais (feitas na interface): têm a palavra final sobre os critérios automáticos
+decisoes_manuais = utils_b.ler_decisoes_manuais(dir_b / "decisoes_manuais.csv")
+rejeicao = utils_b.rejeitar(quadros_alinhados, rho_melhor, limiar_rho, fator_rms, mascarados,
+                            t_bat_alin, decisoes_manuais)
 aceitos = rejeicao["aceitos"]
 rms_dif = rejeicao["rms_dif"]
 mediana_alinhada = rejeicao["mediana_alinhada"]
 n_aceitos = int(np.sum(aceitos))
 n_rejeitados = len(aceitos) - n_aceitos
-t_bat_enq = t_4k[marcas_4k]               # instante de cada batimento enquadrado (s)
-print(f"\nRejeição: correlação >= {limiar_rho} e RMS da diferença <= {rejeicao['limiar_rms']:.3f} "
-      f"({fator_rms} x {np.median(rms_dif):.3f})")
-print(f"Batimentos aceitos: {n_aceitos} | rejeitados: {n_rejeitados}")
-for i in np.where(~aceitos)[0]:
-    print(f"   rejeitado: {t_bat_enq[i]:6.1f} s | correlação = {rho_melhor[i]:.4f} | RMS = {rms_dif[i]:.3f}")
-utils_b.plotar_rejeicao_criterios(t_bat_enq, rho_melhor, rms_dif, aceitos, limiar_rho,
-                                  rejeicao["limiar_rms"], dir_b / "rejeicao_criterios.png")
-utils_b.plotar_rejeitados(quadros, quadros_alinhados, mediana_alinhada, aceitos, rho_melhor, rms_dif,
-                          t_bat_enq, t_quadro, dir_b / "rejeitados.png")
+print(f"\nRejeição: correlação >= {limiar_rho}, RMS da diferença sem a reta <= {rejeicao['limiar_rms']:.3f} "
+      f"({fator_rms} x {np.median(rms_dif):.3f}) e nenhuma amostra mascarada na janela"
+      f" | decisões manuais: {len(rejeicao['manuais'])}")
+print(f"Batimentos aceitos: {n_aceitos} | rejeitados: {n_rejeitados} (do pior para o menos grave)")
+for i in rejeicao["ordem"]:
+    print(f"   rejeitado: {t_bat_enq[i]:6.1f} s | correlação = {rho_melhor[i]:.4f} | RMS = {rms_dif[i]:.3f}"
+          f" | máscara = {ms_mascarados[i]:.0f} ms | motivos: {rejeicao['motivos'][i]}")
+for i in rejeicao["perto"]:
+    print(f"   aceito perto do limite: {t_bat_enq[i]:6.1f} s | correlação = {rho_melhor[i]:.4f}"
+          f" | RMS = {rms_dif[i]:.3f}")
+REJEITADO_MOSTRADO = 1                    # qual linha da tabela a tela mostra (1 = o pior); na interface, um seletor
+utils_b.plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_mascarados, t_bat_alin,
+                        t_quadro, mascara, fs, dir_b / "rejeicao.png", posicao=REJEITADO_MOSTRADO)
 
 # ---- Passo 5: promediação ----
 promediado = utils_b.promediar(quadros_alinhados, aceitos)
@@ -185,8 +193,12 @@ for fc in cortes:
 utils_b.plotar_vetor_magnitude(vm_sem_filtro, vm, ruido_vm, t_quadro, dir_b / "vetor_magnitude.png")
 
 # ===================== Item c: intervalos RR =====================
+# Marca alinhada (0,25 ms) em todo batimento cuja FORMA passou (correlação): o alinhamento
+# só depende da forma do QRS. Um batimento rejeitado por ruído ou máscara continua com a
+# marca alinhada; só os de forma diferente (extrassístole) ficam com a marca da detecção.
+forma_ok = rho_melhor >= limiar_rho
 t_bat, marcas_det_4k = utils_c.calcular_instantes(picos, fs, L, marcas_4k, marcas_alinhadas,
-                                                  aceitos, fs_novo)
+                                                  forma_ok, fs_novo)
 RR_ms, t_RR = utils_c.calcular_intervalos_rr(t_bat)
 ectopicos, envolve_ext = utils_c.identificar_ectopicos(rho_melhor, limiar_rho, marcas_4k, marcas_det_4k)
 print(f"Batimentos ectópicos: {np.sum(ectopicos)} "

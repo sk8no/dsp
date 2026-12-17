@@ -370,100 +370,251 @@ def plotar_alinhamento_exemplo(canais_4k, marcas_4k, t_4k, alinhamento, qrs_ini,
 
 # ============================ Passo 4: rejeição ============================
 
-def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5):
+def batimentos_mascarados(mascara, t_bat, antes, depois, fs):
+    """Diz quais batimentos têm alguma amostra não confiável dentro da janela.
+
+    Args:
+        mascara: Saída de ``criar_mascara`` do item A (canal -> vetor booleano a fs).
+        t_bat: Instante de cada batimento (marca já alinhada), em segundos.
+        antes, depois: Janela em volta da marca, em segundos (a mesma do enquadramento).
+        fs: Frequência de amostragem da máscara, em Hz.
+
+    Returns:
+        Tupla (mascarado, ms_mascarados): booleano por batimento e quantos ms da
+        janela estão mascarados (somando os canais com máscara, pelo maior deles).
+    """
+    qualquer = np.any(np.stack(list(mascara.values())), axis=0)   # mascarado em algum canal
+    n = len(qualquer)
+    ms_mascarados = np.zeros(len(t_bat))
+    for k, tb in enumerate(t_bat):
+        ini = max(int(round((tb - antes) * fs)), 0)
+        fim = min(int(round((tb + depois) * fs)), n)
+        ms_mascarados[k] = np.sum(qualquer[ini:fim]) / fs * 1000
+    return ms_mascarados > 0, ms_mascarados
+
+
+def ler_decisoes_manuais(arquivo):
+    """Lê as decisões manuais de rejeição (feitas pelo usuário na interface).
+
+    Formato do CSV: uma linha por batimento, colunas ``tempo_s`` (instante do batimento,
+    em s) e ``decisao`` ("aceitar" ou "rejeitar"). O batimento é achado pelo instante,
+    e não pelo índice, para a decisão continuar valendo se a detecção mudar um pouco.
+
+    Args:
+        arquivo: Caminho do CSV.
+
+    Returns:
+        Dicionário {tempo_s: True (aceitar) ou False (rejeitar)}; vazio se não houver arquivo.
+    """
+    if not arquivo.exists():
+        return {}
+    tabela = np.genfromtxt(arquivo, delimiter=",", names=True, dtype=None, encoding="utf-8")
+    return {float(tempo): str(decisao).strip() == "aceitar"
+            for tempo, decisao in np.atleast_1d(tabela[["tempo_s", "decisao"]])}
+
+
+def salvar_decisoes_manuais(arquivo, decisoes):
+    """Salva as decisões manuais (para a interface; o formato está em ``ler_decisoes_manuais``).
+
+    Args:
+        arquivo: Caminho do CSV.
+        decisoes: Dicionário {tempo_s: True (aceitar) ou False (rejeitar)}.
+    """
+    linhas = ["tempo_s,decisao"] + [f"{tempo:.3f},{'aceitar' if aceitar else 'rejeitar'}"
+                                    for tempo, aceitar in sorted(decisoes.items())]
+    arquivo.write_text("\n".join(linhas) + "\n", encoding="utf-8")
+
+
+def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5, mascarados=None,
+             t_bat=None, decisoes_manuais=None, tolerancia=0.100, n_perto=3):
     """Decide quais batimentos entram na promediação.
 
-    Decisões de projeto (dois critérios que olham coisas diferentes):
+    Decisões de projeto (três critérios automáticos que olham coisas diferentes):
     1) FORMA do QRS: correlação com o modelo >= 0,98 (valor usual em ECG de alta
        resolução). Pega extrassístoles e artefatos.
     2) RUÍDO na janela inteira: RMS da diferença para a mediana dos alinhados (3 canais)
-       <= 2,5 vezes o RMS típico. Pega batimentos com a forma certa, mas com muito
-       ruído ou linha de base deslocada (que a correlação, só no QRS, não vê).
+       <= 2,5 vezes o RMS típico. Pega batimentos com a forma certa, mas com ruído (ex.:
+       o de 68,8 s, com ruído muscular em Z depois do QRS), que a correlação, só no QRS,
+       não vê. Antes do RMS, tiramos da diferença de cada batimento, em cada canal, a reta
+       que melhor se ajusta a ela: um deslocamento ou uma inclinação lenta é linha de
+       base, que decidimos não tratar como defeito (o sinal não é alterado; a reta sai
+       só da comparação). Sem isso, o de 195,4 s (forma normal, linha de base 0,5 abaixo
+       em Y) era rejeitado, e as diferenças de nível inflavam o limite e escondiam o ruído.
+    3) MÁSCARA: nenhuma amostra da janela pode estar marcada como não confiável
+       (saturação e folga, item A).
+    Depois dos automáticos, as decisões manuais (se houver) têm a palavra final.
+
+    Ordem ("gravidade"): quanto cada um passa do limite. Para cada critério, uma razão
+    que vale 1 exatamente no limite:
+        correlação: (1 - rho) / (1 - limiar_rho)      RMS: rms / limiar_rms
+    A gravidade é a maior das duas; batimentos com máscara vão para o topo (infinito).
 
     Args:
         quadros_alinhados: Recortes alinhados.
         rho_melhor: Correlação ótima de cada batimento com o modelo.
         limiar_rho: Correlação mínima.
         fator_rms: Múltiplo da mediana dos RMS usado como limite.
+        mascarados: Booleano por batimento (de ``batimentos_mascarados``), ou None.
+        t_bat: Instante de cada batimento, em s (necessário para as decisões manuais).
+        decisoes_manuais: Dicionário {tempo_s: True/False} (de ``ler_decisoes_manuais``).
+        tolerancia: Distância máxima, em s, entre o instante salvo e o batimento.
+        n_perto: Quantos aceitos mais perto do limite listar (para revisão).
 
     Returns:
-        Dicionário com a máscara de aceitos, os RMS, o limite de RMS e a mediana
-        dos alinhados por canal.
+        Dicionário com: aceitos, rms_dif, limiar_rms, mediana_alinhada, motivos (texto
+        por batimento, vazio = aceito sem ressalva), gravidade, ordem (rejeitados do pior
+        para o menos grave), perto (aceitos mais perto do limite) e manuais (índices
+        decididos à mão).
     """
     mediana_alinhada = {nome: np.median(q, axis=0) for nome, q in quadros_alinhados.items()}
-    diferencas = np.concatenate([quadros_alinhados[nome] - mediana_alinhada[nome]
-                                 for nome in quadros_alinhados], axis=1)
-    rms_dif = np.sqrt(np.mean(diferencas ** 2, axis=1))      # um valor por batimento
+    n_amostras = next(iter(quadros_alinhados.values())).shape[1]
+    A = np.column_stack([np.ones(n_amostras), np.arange(n_amostras)])   # reta: a + b·n
+    diferencas = []
+    for nome, q in quadros_alinhados.items():
+        d = q - mediana_alinhada[nome]                   # batimentos x amostras
+        # Mínimos quadrados de todos os batimentos de uma vez (equivale ao laço:
+        # for k: coef = lstsq(A, d[k]); d[k] = d[k] - A @ coef)
+        coef = np.linalg.lstsq(A, d.T, rcond=None)[0]    # 2 x batimentos
+        diferencas.append(d - (A @ coef).T)
+    rms_dif = np.sqrt(np.mean(np.concatenate(diferencas, axis=1) ** 2, axis=1))
     limiar_rms = fator_rms * np.median(rms_dif)
-    aceitos = (rho_melhor >= limiar_rho) & (rms_dif <= limiar_rms)
-    return {"aceitos": aceitos, "rms_dif": rms_dif, "limiar_rms": limiar_rms,
-            "mediana_alinhada": mediana_alinhada}
+    if mascarados is None:
+        mascarados = np.zeros(len(rho_melhor), dtype=bool)
+    falha_rho = rho_melhor < limiar_rho
+    falha_rms = rms_dif > limiar_rms
+    aceitos = ~falha_rho & ~falha_rms & ~mascarados
+    # motivos, por batimento (equivale ao laço: for i: junta os critérios que falharam)
+    motivos = [", ".join(m for m, f in [("correlação", a), ("RMS", b), ("máscara", c)] if f)
+               for a, b, c in zip(falha_rho, falha_rms, mascarados)]
+    sem_mascara = np.maximum((1 - rho_melhor) / (1 - limiar_rho), rms_dif / limiar_rms)
+    gravidade = np.where(mascarados, np.inf, sem_mascara)
 
+    manuais = []
+    for tempo, aceitar in (decisoes_manuais or {}).items():
+        k = int(np.argmin(np.abs(t_bat - tempo)))
+        if abs(t_bat[k] - tempo) > tolerancia:
+            print(f"   aviso: decisão manual em {tempo:.3f} s não corresponde a nenhum batimento")
+            continue
+        automatico = motivos[k] or "nenhum"
+        aceitos[k] = aceitar
+        motivos[k] = f"manual: {'aceito' if aceitar else 'rejeitado'} (automático: {automatico})"
+        manuais.append(k)
 
-def plotar_rejeicao_criterios(t_bat, rho_melhor, rms_dif, aceitos, limiar_rho, limiar_rms, arquivo):
-    """Salva os dois critérios de rejeição ao longo do registro.
-
-    Args:
-        t_bat: Instante de cada batimento enquadrado, em segundos.
-        rho_melhor, rms_dif, aceitos: Correlação, RMS e máscara de aceitos.
-        limiar_rho, limiar_rms: Limites dos dois critérios.
-        arquivo: Caminho do PNG.
-    """
-    fig, axs = plt.subplots(1, 2, figsize=(13, 4.5))
-    axs[0].plot(t_bat[aceitos], rho_melhor[aceitos], "o", markersize=3, label="aceito")
-    axs[0].plot(t_bat[~aceitos], rho_melhor[~aceitos], "x", color="tab:red", markersize=9, label="rejeitado")
-    axs[0].axhline(limiar_rho, color="tab:red", linestyle="--", linewidth=0.8, label=f"limiar = {limiar_rho}")
-    axs[0].set_title("1) Correlação do QRS com o modelo")
-    axs[0].set_ylabel("Correlação")
-    axs[1].plot(t_bat[aceitos], rms_dif[aceitos], "o", markersize=3, label="aceito")
-    axs[1].plot(t_bat[~aceitos], rms_dif[~aceitos], "x", color="tab:red", markersize=9, label="rejeitado")
-    axs[1].axhline(limiar_rms, color="tab:red", linestyle="--", linewidth=0.8,
-                   label=f"limiar = {limiar_rms:.3f}")
-    axs[1].set_title("2) RMS da diferença para a mediana (janela inteira)")
-    axs[1].set_ylabel("RMS")
-    axs[1].set_ylim(0, 3 * limiar_rms)                   # corta o de 35,3 s para ver os outros
-    axs[0].legend(loc="center right", fontsize=8)
-    axs[1].legend(loc="upper right", fontsize=8)
-    for ax in axs:
-        ax.set_xlabel("Instante do batimento (s)")
-        ax.grid(True, alpha=0.3)
-    plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
-
-
-def plotar_rejeitados(quadros, quadros_alinhados, mediana_alinhada, aceitos, rho_melhor, rms_dif,
-                      t_bat, t_quadro, arquivo):
-    """Salva cada batimento rejeitado sobre as medianas antes e depois do alinhamento.
-
-    Args:
-        quadros, quadros_alinhados: Recortes antes e depois do alinhamento.
-        mediana_alinhada: Mediana dos alinhados, por canal.
-        aceitos, rho_melhor, rms_dif: Saídas da rejeição e do alinhamento.
-        t_bat: Instante de cada batimento enquadrado, em segundos.
-        t_quadro: Eixo de tempo dentro do recorte, em ms.
-        arquivo: Caminho do PNG.
-    """
-    mediana_antes = {nome: np.median(q, axis=0) for nome, q in quadros.items()}
     rejeitados = np.where(~aceitos)[0]
-    fig, axs = plt.subplots(3, len(rejeitados), figsize=(7 * len(rejeitados), 10), sharex=True,
-                            squeeze=False)
-    for col, i in enumerate(rejeitados):
-        for lin, nome in enumerate(quadros):
-            ax = axs[lin, col]
-            ax.plot(t_quadro, mediana_antes[nome], "--", color="tab:gray", linewidth=1,
-                    label="mediana antes do alinhamento")
-            ax.plot(t_quadro, mediana_alinhada[nome], color="black", linewidth=1.5,
-                    label="mediana depois do alinhamento")
-            ax.plot(t_quadro, quadros_alinhados[nome][i], color="tab:red", linewidth=0.8,
-                    label="batimento rejeitado")
-            ax.set_title(f"Canal {nome}: batimento de {t_bat[i]:.1f} s "
-                         f"(correlação {rho_melhor[i]:.3f}, RMS {rms_dif[i]:.2f})")
-            ax.grid(True, alpha=0.3)
-            ax.legend(loc="upper right", fontsize=7)
-        axs[-1, col].set_xlabel("Tempo em relação à marca (ms)")
-    for lin in range(3):
-        axs[lin, 0].set_ylabel("Amplitude")
-    plt.tight_layout()
+    # do pior para o menos grave; empate entre mascarados: pela razão sem a máscara
+    ordem = rejeitados[np.lexsort((-sem_mascara[rejeitados], -gravidade[rejeitados]))]
+    candidatos = np.where(aceitos)[0]
+    perto = candidatos[np.argsort(-gravidade[candidatos])][:n_perto]
+    return {"aceitos": aceitos, "rms_dif": rms_dif, "limiar_rms": limiar_rms,
+            "mediana_alinhada": mediana_alinhada, "motivos": motivos, "gravidade": gravidade,
+            "ordem": ordem, "perto": perto, "manuais": np.array(manuais, dtype=int)}
+
+
+def plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_mascarados, t_bat,
+                    t_quadro, mascara, fs, arquivo, posicao=1, max_linhas=15):
+    """Tela da rejeição: os três critérios, a lista de rejeitados e um batimento escolhido.
+
+    Em cima: correlação, RMS e ms mascarados ao longo do registro (x = rejeitado) e a
+    tabela: os rejeitados, do pior para o menos grave, e depois (em cinza) os aceitos
+    mais perto do limite, para revisão. Embaixo: o batimento da ``posicao`` escolhida
+    na tabela (1 = o pior rejeitado) nos três canais, sobre a mediana dos alinhados,
+    com o trecho mascarado em cinza. Na interface, ``posicao`` vira um seletor e um
+    clique alterna aceito/rejeitado (``salvar_decisoes_manuais``).
+
+    Args:
+        quadros_alinhados: Recortes alinhados.
+        rejeicao: Saída de ``rejeitar``.
+        rho_melhor: Correlação de cada batimento com o modelo.
+        limiar_rho: Correlação mínima.
+        ms_mascarados: ms mascarados na janela de cada batimento.
+        t_bat: Instante de cada batimento (marca alinhada), em segundos.
+        t_quadro: Eixo de tempo dentro do recorte, em ms.
+        mascara: Máscara do item A (canal -> vetor booleano a fs).
+        fs: Frequência de amostragem da máscara, em Hz.
+        arquivo: Caminho do PNG.
+        posicao: Qual linha da tabela mostrar embaixo (1 = o pior rejeitado).
+        max_linhas: Máximo de linhas da tabela.
+    """
+    aceitos, rms_dif = rejeicao["aceitos"], rejeicao["rms_dif"]
+    ordem, motivos = rejeicao["ordem"], rejeicao["motivos"]
+    lista = np.concatenate([ordem[:max_linhas], rejeicao["perto"]]).astype(int)   # linhas da tabela
+    fig = plt.figure(figsize=(19, 10))
+    grade = fig.add_gridspec(2, 1, height_ratios=[1, 1.25])
+    cima = grade[0].subgridspec(1, 4, width_ratios=[1, 1, 1, 1.25])
+    baixo = grade[1].subgridspec(1, 3)
+
+    criterios = [(rho_melhor, limiar_rho, "1) Correlação do QRS com o modelo", "Correlação"),
+                 (rms_dif, rejeicao["limiar_rms"], "2) RMS da diferença para a mediana", "RMS"),
+                 (ms_mascarados, None, "3) Máscara: ms não confiáveis na janela", "ms")]
+    for col, (valor, limiar, titulo, rotulo) in enumerate(criterios):
+        ax = fig.add_subplot(cima[col])
+        ax.plot(t_bat[aceitos], valor[aceitos], "o", markersize=3, label="aceito")
+        ax.plot(t_bat[~aceitos], valor[~aceitos], "x", color="tab:red", markersize=9, label="rejeitado")
+        if limiar is not None:
+            ax.axhline(limiar, color="tab:red", linestyle="--", linewidth=0.8,
+                       label=f"limiar = {limiar:.3g}")
+        if col == 1:
+            ax.set_ylim(0, 3 * limiar)                  # corta os muito grandes para ver os outros
+        ax.set_title(titulo, fontsize=10)
+        ax.set_xlabel("Instante do batimento (s)")
+        ax.set_ylabel(rotulo)
+        ax.legend(loc="best", fontsize=7)
+        ax.grid(True, alpha=0.3)
+
+    ax = fig.add_subplot(cima[3])
+    ax.axis("off")
+    linhas = [[f"{k + 1}", f"{t_bat[i]:.1f}", f"{rho_melhor[i]:.3f}", f"{rms_dif[i]:.3f}",
+               f"{ms_mascarados[i]:.0f}", motivos[i] or "aceito (perto do limite)"]
+              for k, i in enumerate(lista)]
+    n_rej_tabela = min(len(ordem), max_linhas)
+    if len(ordem) > max_linhas:
+        linhas.insert(n_rej_tabela, ["…", f"e mais {len(ordem) - max_linhas}", "", "", "", ""])
+    if linhas:
+        tabela = ax.table(cellText=linhas, colLabels=["nº", "tempo (s)", "corr.", "RMS", "másc. (ms)", "motivos"],
+                          colWidths=[0.07, 0.14, 0.12, 0.12, 0.15, 0.40], loc="upper center", cellLoc="center")
+        tabela.auto_set_font_size(False)
+        tabela.set_fontsize(8)
+        tabela.scale(1, 1.4)
+        for (lin, col), cel in tabela.get_celld().items():
+            if lin == 0:
+                cel.set_facecolor("#e0e0e0")
+            elif lin == posicao:
+                cel.set_facecolor("#f4b6b6")              # o batimento mostrado embaixo
+            elif lin > n_rej_tabela + (len(ordem) > max_linhas):
+                cel.set_facecolor("#eeeeee")              # aceitos perto do limite
+    ax.set_title(f"Rejeitados ({len(ordem)} de {len(aceitos)}), do pior para o menos grave;\n"
+                 f"em cinza, os {len(rejeicao['perto'])} aceitos mais perto do limite", fontsize=10)
+
+    if not len(lista):
+        plt.tight_layout()
+        fig.savefig(arquivo, dpi=150)
+        return
+    posicao = min(max(posicao, 1), len(lista))
+    i = lista[posicao - 1]
+    situacao = "rejeitado" if not aceitos[i] else "aceito"
+    n_mascara = len(next(iter(mascara.values())))
+    idx = np.clip(np.round((t_bat[i] + t_quadro / 1000) * fs).astype(int), 0, n_mascara - 1)
+    for col, nome in enumerate(quadros_alinhados):
+        mascarado_aqui = mascara[nome][idx]               # máscara deste canal, no eixo do recorte
+        ax = fig.add_subplot(baixo[col])
+        ax.plot(t_quadro, rejeicao["mediana_alinhada"][nome], color="black", linewidth=1.5,
+                label="mediana dos alinhados")
+        ax.plot(t_quadro, quadros_alinhados[nome][i], color="tab:red", linewidth=0.8,
+                label=f"batimento {situacao}")
+        if mascarado_aqui.any():
+            ax.fill_between(t_quadro, 0, 1, where=mascarado_aqui, color="tab:gray", alpha=0.3,
+                            transform=ax.get_xaxis_transform(), label="trecho mascarado neste canal")
+        ax.set_title(f"Canal {nome}", fontsize=10)
+        ax.set_xlabel("Tempo em relação à marca (ms)")
+        ax.grid(True, alpha=0.3)
+        ax.legend(loc="upper right", fontsize=7)
+        if col == 0:
+            ax.set_ylabel("Amplitude")
+    fig.text(0.5, 0.535, f"Linha {posicao} da tabela: batimento de {t_bat[i]:.1f} s ({situacao}) | "
+             f"correlação {rho_melhor[i]:.3f} | RMS {rms_dif[i]:.3f} | "
+             f"motivos: {motivos[i] or 'nenhum'}",
+             ha="center", fontsize=11, weight="bold")
+    plt.tight_layout(rect=(0, 0, 1, 1), h_pad=4)
     fig.savefig(arquivo, dpi=150)
 
 
