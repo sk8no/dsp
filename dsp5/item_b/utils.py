@@ -426,10 +426,10 @@ def salvar_decisoes_manuais(arquivo, decisoes):
 
 
 def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5, mascarados=None,
-             t_bat=None, decisoes_manuais=None, tolerancia=0.100, n_perto=3):
+             t_bat=None, decisoes_manuais=None, tolerancia=0.100, n_perto=3, prematuros=None):
     """Decide quais batimentos entram na promediação.
 
-    Decisões de projeto (três critérios automáticos que olham coisas diferentes):
+    Decisões de projeto (quatro critérios automáticos que olham coisas diferentes):
     1) FORMA do QRS: correlação com o modelo >= 0,98 (valor usual em ECG de alta
        resolução). Pega extrassístoles e artefatos.
     2) RUÍDO na janela inteira: RMS da diferença para a mediana dos alinhados (3 canais)
@@ -442,12 +442,17 @@ def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5, masc
        em Y) era rejeitado, e as diferenças de nível inflavam o limite e escondiam o ruído.
     3) MÁSCARA: nenhuma amostra da janela pode estar marcada como não confiável
        (saturação e folga, item A).
+    4) TEMPO: o batimento não pode ser prematuro (extrassístole, classificação do item C).
+       Uma extrassístole supraventricular tem o QRS normal e passaria na correlação, mas
+       a onda P é outra e a janela pega a T do batimento anterior mais cedo: não entra
+       na média da forma do batimento sinusal.
     Depois dos automáticos, as decisões manuais (se houver) têm a palavra final.
 
     Ordem ("gravidade"): quanto cada um passa do limite. Para cada critério, uma razão
     que vale 1 exatamente no limite:
         correlação: (1 - rho) / (1 - limiar_rho)      RMS: rms / limiar_rms
-    A gravidade é a maior das duas; batimentos com máscara vão para o topo (infinito).
+    A gravidade é a maior das duas; batimentos com máscara ou prematuros vão para o
+    topo (infinito).
 
     Args:
         quadros_alinhados: Recortes alinhados.
@@ -459,6 +464,7 @@ def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5, masc
         decisoes_manuais: Dicionário {tempo_s: True/False} (de ``ler_decisoes_manuais``).
         tolerancia: Distância máxima, em s, entre o instante salvo e o batimento.
         n_perto: Quantos aceitos mais perto do limite listar (para revisão).
+        prematuros: Booleano por batimento enquadrado (item C), ou None.
 
     Returns:
         Dicionário com: aceitos, rms_dif, limiar_rms, mediana_alinhada, motivos (texto
@@ -480,14 +486,17 @@ def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5, masc
     limiar_rms = fator_rms * np.median(rms_dif)
     if mascarados is None:
         mascarados = np.zeros(len(rho_melhor), dtype=bool)
+    if prematuros is None:
+        prematuros = np.zeros(len(rho_melhor), dtype=bool)
     falha_rho = rho_melhor < limiar_rho
     falha_rms = rms_dif > limiar_rms
-    aceitos = ~falha_rho & ~falha_rms & ~mascarados
+    aceitos = ~falha_rho & ~falha_rms & ~mascarados & ~prematuros
     # motivos, por batimento (equivale ao laço: for i: junta os critérios que falharam)
-    motivos = [", ".join(m for m, f in [("correlação", a), ("RMS", b), ("máscara", c)] if f)
-               for a, b, c in zip(falha_rho, falha_rms, mascarados)]
+    motivos = [", ".join(m for m, f in [("correlação", a), ("RMS", b), ("máscara", c),
+                                        ("prematuro", d)] if f)
+               for a, b, c, d in zip(falha_rho, falha_rms, mascarados, prematuros)]
     sem_mascara = np.maximum((1 - rho_melhor) / (1 - limiar_rho), rms_dif / limiar_rms)
-    gravidade = np.where(mascarados, np.inf, sem_mascara)
+    gravidade = np.where(mascarados | prematuros, np.inf, sem_mascara)
 
     manuais = []
     for tempo, aceitar in (decisoes_manuais or {}).items():
@@ -571,7 +580,7 @@ def plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_masc
         linhas.insert(n_rej_tabela, ["…", f"e mais {len(ordem) - max_linhas}", "", "", "", ""])
     if linhas:
         tabela = ax.table(cellText=linhas, colLabels=["nº", "tempo (s)", "corr.", "RMS", "másc. (ms)", "motivos"],
-                          colWidths=[0.07, 0.14, 0.12, 0.12, 0.15, 0.40], loc="upper center", cellLoc="center")
+                          colWidths=[0.06, 0.12, 0.10, 0.10, 0.13, 0.53], loc="upper center", cellLoc="center")
         tabela.auto_set_font_size(False)
         tabela.set_fontsize(8)
         tabela.scale(1, 1.4)

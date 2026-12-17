@@ -92,6 +92,13 @@ def fim_onda_t(x, t_quadro, seg_pr, fs_novo, inicio_busca_ms=100, duracao_suave=
 
     Antes de derivar, o canal é suavizado com média móvel de 20 ms: a T é lenta
     (~200 ms) e não se deforma, mas sai o ruído que a derivada amplificaria.
+    Histórico: 20 ms é exatamente um período de 50 Hz, então essa média também zerava a
+    rede, por coincidência. Testado: sem o LMS e com 30 ms (que só atenua 50 Hz em 13 dB),
+    o QT de Z depois de 170 s (rede forte) saía 3,5 ms MAIS CURTO, e não só mais ruidoso:
+    a busca da descida mais rápida escolhe os pontos onde a oscilação da rede soma à
+    inclinação, e a tangente mais íngreme cruza a linha de base mais cedo. Com o LMS
+    (item A), 20 e 30 ms já não interagem com a rede; a diferença que sobra (~1,5 a 2 ms)
+    é o efeito da própria suavização sobre a T.
 
     Args:
         x: Um canal de um batimento.

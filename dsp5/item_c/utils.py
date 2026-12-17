@@ -103,6 +103,23 @@ def identificar_ectopicos(t_bat, rho_melhor, limiar_rho, marcas_4k, marcas_det_4
     return ectopicos, envolve_ext, tipo
 
 
+def por_enquadrado(valores, marcas_4k, marcas_det_4k):
+    """Passa um valor por batimento detectado para um valor por batimento enquadrado.
+
+    Os enquadrados são os detectados menos os das bordas (sem janela completa).
+
+    Args:
+        valores: Vetor com um valor por batimento detectado.
+        marcas_4k: Marcas enquadradas.
+        marcas_det_4k: Marcas de todos os batimentos detectados.
+
+    Returns:
+        Vetor com um valor por batimento enquadrado.
+    """
+    k = np.searchsorted(marcas_det_4k, marcas_4k)   # posição de cada enquadrado entre os detectados
+    return np.asarray(valores)[k]
+
+
 def plotar_rr(t_rr, rr_ms, envolve_ext, arquivo, t_bat=None, tipo=None):
     """Salva o gráfico RR × tempo, destacando os intervalos com ectópico.
 
