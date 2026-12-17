@@ -1,4 +1,4 @@
-"""Exercício 5: análise do ECG de 3 canais (ECG_XYZ.txt), itens a a g.
+"""Exercício 5: análise do ECG (ECG_XYZ.txt, 3 canais; ou só os escolhidos em CANAIS), itens a a g.
 
 Roda os itens em ordem. Cada item grava as suas figuras (e tabelas, quando houver)
 na própria pasta e imprime um resumo dos resultados.
@@ -29,6 +29,7 @@ REDE_FREQUENCIA = "auto"   # "auto" (usa o diagnóstico), 50, 60 ou None (sem fi
 REDE_LIMIAR_DB = 3.0       # altura mínima do pico de rede para filtrar no modo "auto" (dB)
 LMS_TAU = 1.0              # constante de tempo da adaptação do LMS (s): mu = 1 / (tau·fs)
 MASCARA_FOLGA = 0.050      # folga em volta das amostras saturadas (s)
+CANAIS = ["X", "Y", "Z"]   # canais analisados: os 3 do Frank, ou só um (ex.: ["Y"]; a cinta tem 1)
 
 pasta = Path(__file__).parent
 for item in "abcdefg":
@@ -37,6 +38,10 @@ dir_a, dir_b, dir_c, dir_d, dir_e, dir_f, dir_g = (pasta / f"item_{i}" for i in 
 
 # ===================== Item a: leitura e interpolação para 4000 amostras/s =====================
 t, canais, fs, t_arquivo = utils_a.carregar_ecg(pasta / "ECG_XYZ.txt")
+canais = {nome: canais[nome] for nome in CANAIS}       # daqui em diante, só os escolhidos
+# O vetor magnitude só tem sentido com as 3 derivações ortogonais (é o tamanho do vetor
+# elétrico do coração no espaço); com outra escolha de canais, essa etapa é pulada.
+tem_xyz = set(canais) == {"X", "Y", "Z"}
 print(f"{len(t)} amostras | fs = {fs:.0f} Hz | duração = {len(t) / fs:.1f} s ({len(t) / fs / 60:.1f} min)")
 
 # Antes de processar: olhar os dados carregados e o espectro, para decidir se é preciso filtrar
@@ -82,7 +87,7 @@ if f_rede is not None:
 L = 4                                     # fator de interpolação
 fs_novo = fs * L
 canais_4k = utils_a.interpolar_polifasica(canais, L)
-t_4k = np.arange(len(canais_4k["X"])) / fs_novo
+t_4k = np.arange(len(next(iter(canais_4k.values())))) / fs_novo
 print(f"Interpolado: {len(t_4k)} amostras | fs = {fs_novo:.0f} Hz")
 
 utils_a.plotar_janela(t, canais, fs, t_4k, canais_4k, fs_novo, 180, 190,
@@ -111,7 +116,7 @@ t_quadro = (np.arange(n_janela) - n_antes) / fs_novo * 1000   # eixo do recorte 
 print(f"\nEnquadramento: janela de -{antes * 1000:.0f} a +{depois * 1000:.0f} ms "
       f"({n_janela} amostras a {fs_novo:.0f} Hz)")
 print(f"Batimentos enquadrados: {len(marcas_4k)} | descartados nas bordas: {n_descartados}")
-print(f"Matriz de cada canal: {quadros['X'].shape[0]} batimentos x {quadros['X'].shape[1]} amostras")
+print(f"Matriz de cada canal: {len(marcas_4k)} batimentos x {n_janela} amostras")
 utils_b.plotar_enquadramento(t, canais, t_4k, marcas_4k, antes, depois, 180, 190,
                              dir_b / "enquadramento_janelas.png")
 
@@ -177,7 +182,7 @@ utils_b.plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_
 
 # ---- Passo 5: promediação ----
 promediado = utils_b.promediar(quadros_alinhados, aceitos)
-vm_sem_filtro = utils_b.calcular_vetor_magnitude(promediado)
+vm_sem_filtro = utils_b.calcular_vetor_magnitude(promediado) if tem_xyz else None
 print(f"\nPromediação: {n_aceitos} batimentos incluídos | {n_rejeitados} rejeitados")
 for nome in promediado:
     dif = np.max(np.abs(promediado[nome] - mediana_alinhada[nome]))
@@ -197,12 +202,16 @@ for nome, r in ruido.items():
 utils_b.plotar_ruido(promediado, ruido, t_quadro, dir_b / "ruido_residual.png")
 
 # ---- Passo 7: passa-altas e vetor magnitude ----
+# (o corte de 80 Hz coincide com a borda de ~80 Hz do aparelho: resultado só informativo)
 cortes = [25, 40, 80]
-filtrados, vm, ruido_vm = utils_b.calcular_vetores_magnitude(promediado, ruido, cortes, fs_novo)
-print("\nVetor magnitude (filtro passa-altas Butterworth de 4ª ordem, nos dois sentidos):")
-for fc in cortes:
-    print(f"   {fc:2d} Hz: pico do VM = {vm[fc].max():.3f} | ruído residual no VM = {ruido_vm[fc]:.5f}")
-utils_b.plotar_vetor_magnitude(vm_sem_filtro, vm, ruido_vm, t_quadro, dir_b / "vetor_magnitude.png")
+if tem_xyz:
+    filtrados, vm, ruido_vm = utils_b.calcular_vetores_magnitude(promediado, ruido, cortes, fs_novo)
+    print("\nVetor magnitude (filtro passa-altas Butterworth de 4ª ordem, nos dois sentidos):")
+    for fc in cortes:
+        print(f"   {fc:2d} Hz: pico do VM = {vm[fc].max():.3f} | ruído residual no VM = {ruido_vm[fc]:.5f}")
+    utils_b.plotar_vetor_magnitude(vm_sem_filtro, vm, ruido_vm, t_quadro, dir_b / "vetor_magnitude.png")
+else:
+    print(f"\nVetor magnitude: pulado (precisa dos canais X, Y e Z; escolhidos: {', '.join(canais)})")
 
 # ===================== Item c: intervalos RR =====================
 # (instantes, intervalos e classificação dos batimentos: calculados no item b, antes da
@@ -237,7 +246,7 @@ for nome, p in pontos_t.items():
     print(f"   canal {nome}: pico da T em {t_quadro[p['k_pico']]:.1f} ms | fim da T em {p['t_fim']:.1f} ms | "
           f"QT = {p['t_fim'] - t_ini_qrs:.1f} ms")
 qt_prom = max(fim_t_prom.values()) - t_ini_qrs
-print(f"   QT global (maior dos 3 canais) = {qt_prom:.1f} ms")
+print(f"   QT global (maior entre os canais) = {qt_prom:.1f} ms")
 utils_d.plotar_tangente(promediado, pontos_t, t_quadro, seg_pr, t_ini_qrs, dir_d / "qt_tangente_promediado.png")
 
 # ---- Passo 3: QRS, QT e QTc do promediado ----

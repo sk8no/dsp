@@ -9,10 +9,22 @@ from scipy.signal import find_peaks
 from dsp_utils import espectro   # FFT normalizada (exercício 4)
 
 CORES = {"X": "tab:blue", "Y": "tab:orange", "Z": "tab:green"}
+_CORES_EXTRAS = ["tab:red", "tab:purple", "tab:brown", "tab:pink", "tab:olive", "tab:cyan"]
+
+
+def cor_canal(nome):
+    """Cor de um canal: X, Y e Z têm cor fixa; outros nomes ganham a próxima cor livre.
+
+    O programa não supõe quais canais existem (1 canal da cinta, 3 do Frank, ...): os
+    canais circulam sempre como um dicionário {nome: sinal}.
+    """
+    if nome not in CORES:
+        CORES[nome] = _CORES_EXTRAS[(len(CORES) - 3) % len(_CORES_EXTRAS)]
+    return CORES[nome]
 
 
 def carregar_ecg(arquivo):
-    """Lê o arquivo de ECG e devolve o eixo de tempo e os três canais.
+    """Lê o arquivo de ECG e devolve o eixo de tempo e os canais (X, Y e Z).
 
     O arquivo tem uma linha de cabeçalho e as colunas: SamplingInterval (tempo),
     RefChXGain1000Inverted (canal de referência, não usado), ChXGain5000,
@@ -262,6 +274,14 @@ def calcular_indices_qualidade(canais, fs, duracao_janela=10.0, limite_base=0.5,
     return resultado
 
 
+def _texto_abaixo_da_tabela(fig, ax, tabela, txt, folga=0.04):
+    """Põe o texto logo abaixo da tabela (a altura da tabela depende do número de canais
+    e do tamanho da figura, então a posição só é conhecida depois de desenhar)."""
+    fig.canvas.draw()
+    caixa = tabela.get_window_extent().transformed(ax.transAxes.inverted())
+    txt.set_y(caixa.y0 - folga)
+
+
 def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
     """Salva o sinal carregado com os problemas marcados e um quadro com os testes.
 
@@ -279,15 +299,16 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
         arquivo: Caminho do PNG.
     """
     nomes = list(canais)
+    n = len(nomes)
     res = qualidade["canais"]
-    fig = plt.figure(figsize=(19, 11.5))
-    grade = fig.add_gridspec(4, 2, width_ratios=[2.6, 1], height_ratios=[1, 1, 1, 0.9])
-    eixos = [fig.add_subplot(grade[i, 0]) for i in range(4)]
+    fig = plt.figure(figsize=(19, max(3 * n + 2.5, 9)))      # altura mínima: cabe a tabela
+    grade = fig.add_gridspec(n + 1, 2, width_ratios=[2.6, 1], height_ratios=[1] * n + [0.9])
+    eixos = [fig.add_subplot(grade[i, 0]) for i in range(n + 1)]   # um por canal + o dos SQI
     for ax in eixos[1:]:
         ax.sharex(eixos[0])
-    for ax, nome in zip(eixos[:3], nomes):
+    for ax, nome in zip(eixos[:n], nomes):
         x, r = canais[nome], res[nome]
-        ax.plot(t, x, color=CORES[nome], linewidth=0.4, label=f"canal {nome}")
+        ax.plot(t, x, color=cor_canal(nome), linewidth=0.4, label=f"canal {nome}")
         ax.plot(t, r["linha_base"], color="black", linewidth=1, label="linha de base estimada (< 0,5 Hz)")
         for k, (i, f) in enumerate(r["saturacao"]):
             ax.plot(t[i:f], x[i:f], "o", color="tab:red", markersize=4,
@@ -316,17 +337,18 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
             rotulos.append(f"{nome} {k}")
             mapa.append(ok(sqi[nome][k]).astype(float))
     ini, dur = sqi["inicio_janelas"], sqi["duracao_janela"]
-    eixos[3].imshow(np.array(mapa), aspect="auto", interpolation="nearest",
-                    cmap=ListedColormap(["#e06666", "#93c47d"]), vmin=0, vmax=1,
-                    extent=[ini[0], ini[-1] + dur, len(rotulos) - 0.5, -0.5])
-    eixos[3].set_yticks(range(len(rotulos)))
-    eixos[3].set_yticklabels(rotulos, fontsize=7)
-    for lin in (3.5, 7.5):
-        eixos[3].axhline(lin, color="white", linewidth=2)
-    eixos[3].set_title(f"Índices de qualidade em janelas de {dur:.0f} s "
+    ax_sqi = eixos[n]
+    ax_sqi.imshow(np.array(mapa), aspect="auto", interpolation="nearest",
+                  cmap=ListedColormap(["#e06666", "#93c47d"]), vmin=0, vmax=1,
+                  extent=[ini[0], ini[-1] + dur, len(rotulos) - 0.5, -0.5])
+    ax_sqi.set_yticks(range(len(rotulos)))
+    ax_sqi.set_yticklabels(rotulos, fontsize=7)
+    for k in range(1, n):                            # linha branca entre os canais
+        ax_sqi.axhline(k * len(CRITERIOS_SQI) - 0.5, color="white", linewidth=2)
+    ax_sqi.set_title(f"Índices de qualidade em janelas de {dur:.0f} s "
                        "(verde: dentro do critério, vermelho: fora)", loc="left", fontsize=10)
-    eixos[3].set_xlabel("Tempo (s)")
-    eixos[3].set_xlim(t[0], t[-1])                   # a última janela incompleta fica sem cor
+    ax_sqi.set_xlabel("Tempo (s)")
+    ax_sqi.set_xlim(t[0], t[-1])                   # a última janela incompleta fica sem cor
 
     # Quadro com os testes: uma linha por teste, uma coluna por canal
     def fmt(v, casas=2):
@@ -350,7 +372,7 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
     ax_t.axis("off")
     tabela = ax_t.table(cellText=[[nome_t] + vals for nome_t, vals in linhas],
                         colLabels=["Teste"] + nomes, loc="upper center", cellLoc="center",
-                        colWidths=[0.40, 0.20, 0.20, 0.20])
+                        colWidths=[0.40] + [0.60 / n] * n)
     tabela.auto_set_font_size(False)
     tabela.set_fontsize(9)
     tabela.scale(1, 1.8)
@@ -371,9 +393,10 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
     texto += (f"\n   fs pela coluna = {fmt(a['fs_coluna'], 2)} Hz (nominal {fs} Hz)"
               f"\n   duração: {fmt(a['duracao_coluna'], 3)} s pela coluna, "
               f"{fmt(a['duracao_indice'], 3)} s pelo índice")
-    ax_t.text(0.0, 0.42, texto, transform=ax_t.transAxes, fontsize=9, va="top", family="monospace")
+    txt = ax_t.text(0.0, 0.42, texto, transform=ax_t.transAxes, fontsize=9, va="top", family="monospace")
     ax_t.set_title("Verificações no tempo", fontsize=11)
     plt.tight_layout()
+    _texto_abaixo_da_tabela(fig, ax_t, tabela, txt)
     fig.savefig(arquivo, dpi=150)
 
 
@@ -396,16 +419,17 @@ def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=
         titulo: Título da figura (a mesma figura é feita antes e depois do filtro da rede).
     """
     nomes = list(canais)
+    n = len(nomes)
     res = qualidade["canais"]
-    fig = plt.figure(figsize=(21, 10))
-    grade = fig.add_gridspec(3, 4, width_ratios=[1.5, 1.1, 1.1, 1.25])
+    fig = plt.figure(figsize=(21, max(10 * n / 3, 9)))      # altura mínima: cabe a tabela
+    grade = fig.add_gridspec(n, 4, width_ratios=[1.5, 1.1, 1.1, 1.25])
     zooms = [(0, fs / 2, "log"), (0, 6, "linear"), (40, 70, "log")]
     for lin, nome in enumerate(nomes):
         f, amp = res[nome]["espectro"]
         for col, (f_min, f_max, escala) in enumerate(zooms):
             ax = fig.add_subplot(grade[lin, col])
             sel = (f > max(f_min, 0)) & (f <= f_max)      # sem o DC (zerado ao tirar a média)
-            ax.plot(f[sel], amp[sel], color=CORES[nome], linewidth=0.5)
+            ax.plot(f[sel], amp[sel], color=cor_canal(nome), linewidth=0.5)
             ax.set_yscale(escala)
             if col == 0:
                 ax.axvspan(100, f_max, color="tab:gray", alpha=0.12,
@@ -451,7 +475,7 @@ def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=
     ax_t = fig.add_subplot(grade[:, 3])
     ax_t.axis("off")
     tabela = ax_t.table(cellText=[[t_] + v for t_, v in linhas], colLabels=["Teste"] + nomes,
-                        loc="upper center", cellLoc="center", colWidths=[0.52, 0.16, 0.16, 0.16])
+                        loc="upper center", cellLoc="center", colWidths=[0.52] + [0.48 / n] * n)
     tabela.auto_set_font_size(False)
     tabela.set_fontsize(9)
     tabela.scale(1, 1.8)
@@ -464,7 +488,7 @@ def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=
             cel.set_facecolor("#f4b6b6")              # pico de rede: mais de 3 dB acima dos vizinhos
         elif linhas[lin - 1][0].startswith("Outros picos") and cel.get_text().get_text() != "0":
             cel.set_facecolor("#f4b6b6")              # pico estreito que não é da rede
-    ax_t.text(0.0, 0.52,
+    txt = ax_t.text(0.0, 0.52,
               "Rede: pico a ±0,5 Hz da frequência, comparado com o\n"
               "mesmo cálculo 1 a 5 Hz ao lado (dB acima).\n\n"
               "Queda de 10 dB: onde o espectro suavizado cai 10 dB\n"
@@ -477,6 +501,7 @@ def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=
     ax_t.set_title("Verificações em frequência", fontsize=11)
     fig.suptitle(titulo)
     plt.tight_layout()
+    _texto_abaixo_da_tabela(fig, ax_t, tabela, txt)
     fig.savefig(arquivo, dpi=150)
 
 
@@ -485,7 +510,7 @@ def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=
 def escolher_frequencia_rede(qualidade, canais, fs, modo="auto", limiar_db=3.0, f_rede=(50, 60)):
     """Decide se há rede a remover e estima a frequência exata.
 
-    No modo "auto", usa o diagnóstico de ``verificar_qualidade``: soma, nos três canais,
+    No modo "auto", usa o diagnóstico de ``verificar_qualidade``: soma, em todos os canais,
     os dB do pico acima da vizinhança em 50 e em 60 Hz e escolhe a frequência com mais
     evidência, desde que ela passe de ``limiar_db`` em pelo menos um canal.
 
@@ -673,12 +698,12 @@ def plotar_lms(t, canais, limpos, amplitude, congelar, f0, fs, arquivo, meia_jan
         meia_janela: Metade da duração do trecho do painel 3, em segundos.
     """
     fig = plt.figure(figsize=(17, 12))
-    grade = fig.add_gridspec(3, 3, height_ratios=[0.9, 1, 1.1])
+    grade = fig.add_gridspec(3, len(canais), height_ratios=[0.9, 1, 1.1])   # meio: um por canal
 
     ax = fig.add_subplot(grade[0, :])
     passo = int(fs / 10)                               # 10 pontos por segundo bastam
     for nome, a in amplitude.items():
-        ax.plot(t[::passo], a[::passo], color=CORES[nome], linewidth=1, label=f"canal {nome}")
+        ax.plot(t[::passo], a[::passo], color=cor_canal(nome), linewidth=1, label=f"canal {nome}")
     ax.set_title(f"Amplitude da rede ({f0:.2f} Hz) estimada pelo LMS: raiz de w1² + w2²")
     ax.set_xlabel("Tempo (s)")
     ax.set_ylabel("Amplitude")
@@ -688,7 +713,7 @@ def plotar_lms(t, canais, limpos, amplitude, congelar, f0, fs, arquivo, meia_jan
 
     for col, (nome, x) in enumerate(canais.items()):
         ax = fig.add_subplot(grade[1, col])
-        for sinal_, cor, rotulo in [(x, "black", "antes"), (limpos[nome], CORES[nome], "depois")]:
+        for sinal_, cor, rotulo in [(x, "black", "antes"), (limpos[nome], cor_canal(nome), "depois")]:
             fe, amp = espectro(sinal_, fs)
             s_ = np.abs(fe - f0) <= 5                  # ±5 Hz em volta da rede
             ax.plot(fe[s_], amp[s_], color=cor, linewidth=0.6, label=rotulo)
@@ -707,7 +732,7 @@ def plotar_lms(t, canais, limpos, amplitude, congelar, f0, fs, arquivo, meia_jan
     sel = (t >= centro - meia_janela) & (t <= centro + meia_janela)
     ax = fig.add_subplot(grade[2, :])
     ax.plot(t[sel], canais[canal][sel], color="tab:gray", linewidth=0.8, label="antes")
-    ax.plot(t[sel], limpos[canal][sel], color=CORES[canal], linewidth=1, label="depois do LMS")
+    ax.plot(t[sel], limpos[canal][sel], color=cor_canal(canal), linewidth=1, label="depois do LMS")
     deslocamento = np.min(canais[canal][sel]) - 0.5
     ax.plot(t[sel], removido[canal][sel] + deslocamento, color="tab:red", linewidth=0.8,
             label="rede estimada e subtraída (deslocada para baixo)")
@@ -749,7 +774,7 @@ def interpolar_polifasica(canais, fator):
 
 def plotar_janela(t, canais, fs, t_novo, canais_novos, fs_novo, t_ini, t_fim, arquivo,
                   tam_orig, tam_novo):
-    """Salva os três canais original e interpolado num intervalo de tempo.
+    """Salva os canais original e interpolado num intervalo de tempo.
 
     Args:
         t, canais, fs: Eixo de tempo, canais e frequência do sinal original.
@@ -760,7 +785,8 @@ def plotar_janela(t, canais, fs, t_novo, canais_novos, fs_novo, t_ini, t_fim, ar
     """
     j1 = (t >= t_ini) & (t <= t_fim)
     j4 = (t_novo >= t_ini) & (t_novo <= t_fim)
-    fig, axs = plt.subplots(3, 1, figsize=(13, 9), sharex=True)
+    fig, axs = plt.subplots(len(canais), 1, figsize=(13, 3 * len(canais)), sharex=True, squeeze=False)
+    axs = axs[:, 0]
     for ax, (nome, x) in zip(axs, canais.items()):
         x4 = canais_novos[nome]
         ax.plot(t_novo[j4], x4[j4], ".", markersize=tam_novo, color="tab:orange",

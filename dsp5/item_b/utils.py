@@ -4,7 +4,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy import signal
 
-from item_a.utils import CORES
+from item_a.utils import cor_canal
 
 
 # ============================ Passo 1: detecção ============================
@@ -27,10 +27,10 @@ def derivada(x):
 
 
 def calcular_sinal_deteccao(canais, fs, duracao_media=0.040):
-    """Monta o sinal de detecção: energia das derivadas dos 3 canais, suavizada.
+    """Monta o sinal de detecção: energia das derivadas dos canais, suavizada.
 
     Decisões de projeto:
-    - Soma dos quadrados das derivadas dos 3 canais: o QRS aparece em pelo menos
+    - Soma dos quadrados das derivadas dos canais: o QRS aparece em pelo menos
       um deles, qualquer que seja a direção da atividade elétrica.
     - Média móvel de 40 ms: junta os vários picos do QRS num "morro" só.
 
@@ -44,7 +44,7 @@ def calcular_sinal_deteccao(canais, fs, duracao_media=0.040):
         quadrados, sinal suavizado e número de amostras da média móvel.
     """
     derivadas = {nome: derivada(x) for nome, x in canais.items()}
-    s_bruto = derivadas["X"] ** 2 + derivadas["Y"] ** 2 + derivadas["Z"] ** 2
+    s_bruto = sum(d ** 2 for d in derivadas.values())     # dX² + dY² + dZ² (ou só os canais que houver)
     n_media = int(duracao_media * fs)
     # np.convolve com np.ones(n)/n = média móvel; mode="same" mantém o tamanho (centrada)
     s_det = np.convolve(s_bruto, np.ones(n_media) / n_media, mode="same")
@@ -109,14 +109,15 @@ def plotar_deteccao_etapas(t, canais, derivadas, s_bruto, s_det, n_media, limiar
     pj = picos[(t[picos] >= t_ini) & (t[picos] <= t_fim)]       # batimentos dentro da janela
     jz = (t >= t[pj[0]] - 0.15) & (t <= t[pj[0]] + 0.15)        # zoom de 300 ms no primeiro
 
+    soma_txt = " + ".join(f"d{nome}²" for nome in canais)      # dX² + dY² + dZ² (ou os que houver)
     fig, axs = plt.subplots(4, 2, figsize=(14, 11), sharex="col")
     for col, jj in enumerate([j, jz]):
         pp = picos[jj[picos]]                                   # batimentos dentro desta coluna
         for nome in canais:
-            axs[0, col].plot(t[jj], canais[nome][jj], color=CORES[nome], linewidth=0.8, label=nome)
-            axs[1, col].plot(t[jj], derivadas[nome][jj], color=CORES[nome], linewidth=0.8,
+            axs[0, col].plot(t[jj], canais[nome][jj], color=cor_canal(nome), linewidth=0.8, label=nome)
+            axs[1, col].plot(t[jj], derivadas[nome][jj], color=cor_canal(nome), linewidth=0.8,
                              label=f"d{nome}")
-        axs[2, col].plot(t[jj], s_bruto[jj], color="tab:gray", linewidth=0.8, label="dX² + dY² + dZ²")
+        axs[2, col].plot(t[jj], s_bruto[jj], color="tab:gray", linewidth=0.8, label=soma_txt)
         axs[3, col].plot(t[jj], s_det[jj], color="tab:purple", linewidth=1,
                          label=f"média móvel {n_media} ms")
         axs[3, col].axhline(limiar, color="tab:red", linestyle="--", linewidth=0.8, label="limiar")
@@ -138,7 +139,7 @@ def plotar_deteccao_etapas(t, canais, derivadas, s_bruto, s_det, n_media, limiar
 # ============================ Passo 2: enquadramento ============================
 
 def recortar(canais_4k, marcas, n_antes, n_depois):
-    """Recorta uma janela em torno de cada marca, nos três canais.
+    """Recorta uma janela em torno de cada marca, em todos os canais.
 
     Args:
         canais_4k: Canais interpolados.
@@ -164,7 +165,7 @@ def enquadrar(canais_4k, marcas_4k_todas, n_antes, n_depois):
       da marca; T termina perto de +420 ms) e é menor que o menor RR (731 ms), então
       nenhum recorte invade o batimento vizinho.
     - Recorte no sinal de 4000 Hz, para o alinhamento usar a resolução de 0,25 ms.
-    - Os 3 canais usam as mesmas posições, para continuarem sincronizados.
+    - Os canais usam as mesmas posições, para continuarem sincronizados.
 
     Args:
         canais_4k: Canais interpolados.
@@ -198,7 +199,7 @@ def plotar_enquadramento(t, canais, t_4k, marcas_4k, antes, depois, t_ini, t_fim
     j = (t >= t_ini) & (t <= t_fim)
     fig, ax = plt.subplots(figsize=(14, 4.5))
     for nome in canais:
-        ax.plot(t[j], canais[nome][j], color=CORES[nome], linewidth=0.8, label=nome)
+        ax.plot(t[j], canais[nome][j], color=cor_canal(nome), linewidth=0.8, label=nome)
     primeira = True
     for m in marcas_4k:
         tm = t_4k[m]
@@ -222,7 +223,7 @@ def plotar_enquadramento(t, canais, t_4k, marcas_4k, antes, depois, t_ini, t_fim
 # ============================ Passo 3: alinhamento ============================
 
 def trecho_qrs(canais_4k, m, s, qrs_ini, qrs_fim):
-    """Trecho do QRS dos 3 canais emendados, para a marca m deslocada de s amostras.
+    """Trecho do QRS dos canais emendados, para a marca m deslocada de s amostras.
 
     Args:
         canais_4k: Canais interpolados.
@@ -231,7 +232,7 @@ def trecho_qrs(canais_4k, m, s, qrs_ini, qrs_fim):
         qrs_ini, qrs_fim: Limites do trecho em relação à marca, em amostras.
 
     Returns:
-        Vetor com os três trechos emendados (X, Y, Z).
+        Vetor com os trechos de todos os canais emendados.
     """
     return np.concatenate([x4[m + s + qrs_ini:m + s + qrs_fim] for x4 in canais_4k.values()])
 
@@ -242,7 +243,7 @@ def alinhar(canais_4k, quadros, marcas_4k, n_antes, n_depois, qrs_ini, qrs_fim, 
     Decisões de projeto:
     - Modelo: a MEDIANA dos recortes (não é puxada por batimentos muito diferentes).
     - Região comparada: só o QRS (-50 a +70 ms), onde 1 ms de erro muda muito o sinal.
-    - Um deslocamento só para os 3 canais juntos (trechos emendados), para manter
+    - Um deslocamento só para todos os canais juntos (trechos emendados), para manter
       os canais sincronizados.
     - Deslocamentos de -10 a +10 ms, de amostra em amostra (0,25 ms).
     - Medida de semelhança: coeficiente de correlação de Pearson. O melhor valor de
@@ -292,13 +293,13 @@ def plotar_alinhamento(quadros, quadros_alinhados, t_quadro, arquivo, zoom=None)
     zq = np.ones(len(t_quadro), dtype=bool) if zoom is None else \
         (t_quadro >= zoom[0]) & (t_quadro <= zoom[1])
     sufixo = "" if zoom is None else " (zoom no QRS)"
-    fig, axs = plt.subplots(3, 2, figsize=(14, 10), sharex=True)
+    fig, axs = plt.subplots(len(quadros), 2, figsize=(14, 3.3 * len(quadros)), sharex=True, squeeze=False)
     for lin, nome in enumerate(quadros):
         for col, (q, titulo) in enumerate([(quadros, "enquadrado (sem alinhar)"),
                                            (quadros_alinhados, "alinhado")]):
             ax = axs[lin, col]
             for quadro in q[nome]:                       # uma curva por batimento
-                ax.plot(t_quadro[zq], quadro[zq], color=CORES[nome], linewidth=0.4, alpha=0.15)
+                ax.plot(t_quadro[zq], quadro[zq], color=cor_canal(nome), linewidth=0.4, alpha=0.15)
             if zoom is None:
                 ax.axvline(0, color="tab:red", linestyle=":", linewidth=1)
             ax.set_title(f"Canal {nome}: {titulo}{sufixo}")
@@ -343,10 +344,10 @@ def plotar_alinhamento_exemplo(canais_4k, marcas_4k, t_4k, alinhamento, qrs_ini,
     fig, axs = plt.subplots(3, 1, figsize=(11, 11))
     for c, nome in enumerate(canais_4k):
         parte = slice(c * n_qrs, (c + 1) * n_qrs)      # pedaço do canal no vetor emendado
-        axs[0].plot(t_qrs, modelo[parte], "--", color=CORES[nome], linewidth=1.5, label=f"modelo {nome}")
-        axs[0].plot(t_qrs, antes_ex[parte], color=CORES[nome], linewidth=1, label=f"batimento {nome}")
-        axs[2].plot(t_qrs, modelo[parte], "--", color=CORES[nome], linewidth=1.5, label=f"modelo {nome}")
-        axs[2].plot(t_qrs, depois_ex[parte], color=CORES[nome], linewidth=1, label=f"batimento {nome}")
+        axs[0].plot(t_qrs, modelo[parte], "--", color=cor_canal(nome), linewidth=1.5, label=f"modelo {nome}")
+        axs[0].plot(t_qrs, antes_ex[parte], color=cor_canal(nome), linewidth=1, label=f"batimento {nome}")
+        axs[2].plot(t_qrs, modelo[parte], "--", color=cor_canal(nome), linewidth=1.5, label=f"modelo {nome}")
+        axs[2].plot(t_qrs, depois_ex[parte], color=cor_canal(nome), linewidth=1, label=f"batimento {nome}")
     axs[0].set_title(f"1) Batimento de {t_4k[m_ex]:.2f} s ANTES do alinhamento x modelo "
                      f"(correlação = {rhos_ex[desloc_max]:.4f})")
     axs[2].set_title(f"3) DEPOIS de deslocar {s_ex / fs_novo * 1000:+.2f} ms "
@@ -432,7 +433,7 @@ def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5, masc
     Decisões de projeto (quatro critérios automáticos que olham coisas diferentes):
     1) FORMA do QRS: correlação com o modelo >= 0,98 (valor usual em ECG de alta
        resolução). Pega extrassístoles e artefatos.
-    2) RUÍDO na janela inteira: RMS da diferença para a mediana dos alinhados (3 canais)
+    2) RUÍDO na janela inteira: RMS da diferença para a mediana dos alinhados (todos os canais)
        <= 2,5 vezes o RMS típico. Pega batimentos com a forma certa, mas com ruído (ex.:
        o de 68,8 s, com ruído muscular em Z depois do QRS), que a correlação, só no QRS,
        não vê. Antes do RMS, tiramos da diferença de cada batimento, em cada canal, a reta
@@ -526,7 +527,7 @@ def plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_masc
     Em cima: correlação, RMS e ms mascarados ao longo do registro (x = rejeitado) e a
     tabela: os rejeitados, do pior para o menos grave, e depois (em cinza) os aceitos
     mais perto do limite, para revisão. Embaixo: o batimento da ``posicao`` escolhida
-    na tabela (1 = o pior rejeitado) nos três canais, sobre a mediana dos alinhados,
+    na tabela (1 = o pior rejeitado) em todos os canais, sobre a mediana dos alinhados,
     com o trecho mascarado em cinza. Na interface, ``posicao`` vira um seletor e um
     clique alterna aceito/rejeitado (``salvar_decisoes_manuais``).
 
@@ -550,7 +551,7 @@ def plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_masc
     fig = plt.figure(figsize=(19, 10))
     grade = fig.add_gridspec(2, 1, height_ratios=[1, 1.25])
     cima = grade[0].subgridspec(1, 4, width_ratios=[1, 1, 1, 1.25])
-    baixo = grade[1].subgridspec(1, 3)
+    baixo = grade[1].subgridspec(1, len(quadros_alinhados))
 
     criterios = [(rho_melhor, limiar_rho, "1) Correlação do QRS com o modelo", "Correlação"),
                  (rms_dif, rejeicao["limiar_rms"], "2) RMS da diferença para a mediana", "RMS"),
@@ -655,7 +656,7 @@ def calcular_vetor_magnitude(sinais):
     Returns:
         Vetor com o módulo em cada instante.
     """
-    return np.sqrt(sinais["X"] ** 2 + sinais["Y"] ** 2 + sinais["Z"] ** 2)
+    return np.sqrt(sinais["X"] ** 2 + sinais["Y"] ** 2 + sinais["Z"] ** 2)   # só com X, Y e Z
 
 
 def plotar_marca_x_picos(promediado, vm_sem_filtro, t_quadro, fs_novo, fator, arquivo):
@@ -667,7 +668,7 @@ def plotar_marca_x_picos(promediado, vm_sem_filtro, t_quadro, fs_novo, fator, ar
 
     Args:
         promediado: Batimento promediado, por canal.
-        vm_sem_filtro: Vetor magnitude do promediado.
+        vm_sem_filtro: Vetor magnitude do promediado, ou None (sem X, Y e Z).
         t_quadro: Eixo de tempo dentro do recorte, em ms.
         fs_novo: Frequência do sinal interpolado, em Hz.
         fator: Fator de interpolação (para pôr a derivada na escala de 1000 Hz).
@@ -675,13 +676,15 @@ def plotar_marca_x_picos(promediado, vm_sem_filtro, t_quadro, fs_novo, fator, ar
     """
     zq = (t_quadro >= -60) & (t_quadro <= 80)
     der_prom = {nome: derivada(promediado[nome]) * fator for nome in promediado}
-    s_bruto_prom = der_prom["X"] ** 2 + der_prom["Y"] ** 2 + der_prom["Z"] ** 2
+    s_bruto_prom = sum(d ** 2 for d in der_prom.values())
+    soma_txt = " + ".join(f"d{nome}²" for nome in der_prom)
     n_media_4k = int(0.040 * fs_novo)
     s_det_prom = np.convolve(s_bruto_prom, np.ones(n_media_4k) / n_media_4k, mode="same")
 
     fig, axs = plt.subplots(2, 1, figsize=(11, 9), sharex=True)
-    curvas = [(nome, promediado[nome], CORES[nome]) for nome in promediado] + \
-             [("VM", vm_sem_filtro, "black")]
+    curvas = [(nome, promediado[nome], cor_canal(nome)) for nome in promediado]
+    if vm_sem_filtro is not None:
+        curvas.append(("VM", vm_sem_filtro, "black"))
     for nome, sinal_c, cor in curvas:
         k = np.argmax(sinal_c[zq])
         t_pico = t_quadro[zq][k]
@@ -695,7 +698,7 @@ def plotar_marca_x_picos(promediado, vm_sem_filtro, t_quadro, fs_novo, fator, ar
 
     k_bruto = np.argmax(s_bruto_prom[zq])
     k_det = np.argmax(s_det_prom[zq])
-    axs[1].plot(t_quadro[zq], s_bruto_prom[zq], color="tab:gray", linewidth=0.8, label="dX² + dY² + dZ²")
+    axs[1].plot(t_quadro[zq], s_bruto_prom[zq], color="tab:gray", linewidth=0.8, label=soma_txt)
     axs[1].plot(t_quadro[zq], s_det_prom[zq], color="tab:purple", linewidth=1.5, label="suavizado (40 ms)")
     axs[1].plot(t_quadro[zq][k_bruto], s_bruto_prom[zq][k_bruto], "o", color="tab:gray", markersize=7,
                 label=f"maior derivada: {t_quadro[zq][k_bruto]:+.2f} ms")
@@ -721,9 +724,11 @@ def plotar_promediado(quadros_alinhados, mediana_alinhada, promediado, aceitos, 
         arquivo: Caminho do PNG.
     """
     exemplo = np.where(aceitos)[0][0]         # um batimento aceito qualquer
-    fig, axs = plt.subplots(3, 1, figsize=(11, 10), sharex=True)
+    fig, axs = plt.subplots(len(promediado), 1, figsize=(11, 3.3 * len(promediado)), sharex=True,
+                            squeeze=False)
+    axs = axs[:, 0]
     for ax, nome in zip(axs, promediado):
-        ax.plot(t_quadro, quadros_alinhados[nome][exemplo], color=CORES[nome], linewidth=0.6,
+        ax.plot(t_quadro, quadros_alinhados[nome][exemplo], color=cor_canal(nome), linewidth=0.6,
                 alpha=0.5, label="um batimento isolado")
         ax.plot(t_quadro, mediana_alinhada[nome], "--", color="tab:gray", linewidth=1, label="mediana")
         ax.plot(t_quadro, promediado[nome], color="black", linewidth=1.2,
@@ -787,11 +792,13 @@ def plotar_ruido(promediado, ruido, t_quadro, arquivo, seg_iso=(-250, -170)):
         seg_iso: Trecho isoelétrico (início, fim) em ms.
     """
     iso = (t_quadro >= seg_iso[0]) & (t_quadro <= seg_iso[1])
-    fig, axs = plt.subplots(3, 1, figsize=(11, 10), sharex=True)
+    fig, axs = plt.subplots(len(promediado), 1, figsize=(11, 3.3 * len(promediado)), sharex=True,
+                            squeeze=False)
+    axs = axs[:, 0]
     for ax, nome in zip(axs, promediado):
         ax.plot(t_quadro, promediado[nome] - np.mean(promediado[nome][iso]), color="black",
                 linewidth=1, label="promediado (média normal)")
-        ax.plot(t_quadro, ruido[nome]["alternada"], color=CORES[nome], linewidth=0.8,
+        ax.plot(t_quadro, ruido[nome]["alternada"], color=cor_canal(nome), linewidth=0.8,
                 label=f"média com sinais alternados: só ruído (RMS = {ruido[nome]['valor']:.4f})")
         ax.axvspan(seg_iso[0], seg_iso[1], color="gold", alpha=0.3, label="segmento isoelétrico")
         ax.set_ylim(-0.3, 0.3)                   # zoom vertical para enxergar o ruído

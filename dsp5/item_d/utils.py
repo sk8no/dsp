@@ -3,14 +3,14 @@
 import matplotlib.pyplot as plt
 import numpy as np
 
-from item_a.utils import CORES
+from item_a.utils import cor_canal
 from item_b.utils import derivada
 
 
 # ============================ Início e fim do QRS ============================
 
 def energia_derivadas(batimento, n_suave, fator):
-    """Energia das derivadas dos 3 canais (dX² + dY² + dZ²), suavizada.
+    """Energia das derivadas dos canais (dX² + dY² + dZ²), suavizada.
 
     Args:
         batimento: Dicionário {"X", "Y", "Z"} com um batimento.
@@ -28,7 +28,7 @@ def inicio_qrs(batimento, n_antes, fs_novo, fator, fracao=0.01):
     """Início do QRS: anda PARA TRÁS a partir da marca enquanto a energia está alta.
 
     Decisões de projeto:
-    - Energia das derivadas dos 3 canais: o início é um só, o primeiro instante em
+    - Energia das derivadas dos canais: o início é um só, o primeiro instante em
       que QUALQUER direção começa a se ativar.
     - Suavização curta, de 5 ms (e não 40 ms): queremos achar uma borda com precisão.
     - Limiar de 1% do máximo: no segmento PR a energia fica em ~0,1% do máximo, então
@@ -99,6 +99,13 @@ def fim_onda_t(x, t_quadro, seg_pr, fs_novo, inicio_busca_ms=100, duracao_suave=
     inclinação, e a tangente mais íngreme cruza a linha de base mais cedo. Com o LMS
     (item A), 20 e 30 ms já não interagem com a rede; a diferença que sobra (~1,5 a 2 ms)
     é o efeito da própria suavização sobre a T.
+    Ruídos que decidimos não tratar (testado tirando cada um do sinal e medindo de novo):
+    - Harmônicos da rede (100 a 450 Hz): a média de 20 ms zera todos os múltiplos de
+      50 Hz (-64 dB), e eles têm amplitude de 0,001 a 0,004. Nenhum efeito no QT.
+    - Pulso de 248 ms (do aparelho, ~2 ms de largura, 0,08 de pico a pico em Z): QT do
+      promediado igual (diferença < 0,03 ms) e QT médio por batimento igual. Num único
+      batimento, quando o pulso cai na descida da T, muda até 2,8 ms em Z; como o pulso
+      não tem relação com o batimento, cai cada vez num ponto e se cancela na média.
 
     Args:
         x: Um canal de um batimento.
@@ -154,7 +161,7 @@ def medir_qt_batimentos(quadros_alinhados, aceitos, marcas_4k, marcas_det_4k, t_
     Decisões de projeto:
     - Início do QRS: o do promediado, porque os batimentos estão alinhados (o
       detector de início falhava em batimentos isolados ruidosos).
-    - Fim da T: tangente em cada canal; QT global = maior dos 3 canais.
+    - Fim da T: tangente em cada canal; QT global = maior dos canais.
     - QTc com o RR ANTERIOR (o ciclo que "preparou" a repolarização); sem QTc se esse
       RR envolve um ectópico.
 
@@ -179,8 +186,8 @@ def medir_qt_batimentos(quadros_alinhados, aceitos, marcas_4k, marcas_det_4k, t_
         t_qt[j] = t_bat[k]
         if k > 0 and not envolve_ext[k - 1]:
             rr_ant[j] = rr_ms[k - 1]
-    # equivale a: para cada batimento, max(qt_X, qt_Y, qt_Z)
-    qt_global = np.maximum(np.maximum(qt_bat["X"], qt_bat["Y"]), qt_bat["Z"])
+    # equivale a: para cada batimento, max(qt_X, qt_Y, qt_Z) (ou o único canal, se for um só)
+    qt_global = np.max(np.stack(list(qt_bat.values())), axis=0)
     return {"qt_bat": qt_bat, "qt_global": qt_global, "t_qt": t_qt, "rr_ant": rr_ant}
 
 
@@ -213,7 +220,7 @@ def plotar_inicio_qrs(promediado, e_prom, limiar_ini, k_ini, t_quadro, arquivo):
     zi = (t_quadro >= -80) & (t_quadro <= 30)
     fig, axs = plt.subplots(2, 1, figsize=(11, 8), sharex=True)
     for nome in promediado:
-        axs[0].plot(t_quadro[zi], promediado[nome][zi], color=CORES[nome], linewidth=1, label=nome)
+        axs[0].plot(t_quadro[zi], promediado[nome][zi], color=cor_canal(nome), linewidth=1, label=nome)
     axs[0].set_title("Batimento promediado: início do QRS")
     axs[0].set_ylabel("Amplitude")
     axs[1].plot(t_quadro[zi], e_prom[zi], color="tab:purple", linewidth=1.2,
@@ -241,11 +248,13 @@ def plotar_tangente(promediado, pontos_t, t_quadro, seg_pr, t_ini_qrs, arquivo):
         t_ini_qrs: Início do QRS, em ms.
         arquivo: Caminho do PNG.
     """
-    fig, axs = plt.subplots(3, 1, figsize=(11, 11), sharex=True)
+    fig, axs = plt.subplots(len(promediado), 1, figsize=(11, 3.6 * len(promediado)), sharex=True,
+                            squeeze=False)
+    axs = axs[:, 0]
     for ax, nome in zip(axs, promediado):
         p = pontos_t[nome]
         xs, k_pico, k_tan = p["xs"], p["k_pico"], p["k_tan"]
-        ax.plot(t_quadro, promediado[nome], color=CORES[nome], linewidth=1, label=f"canal {nome}")
+        ax.plot(t_quadro, promediado[nome], color=cor_canal(nome), linewidth=1, label=f"canal {nome}")
         ax.axhline(p["base"], color="gray", linestyle="--", linewidth=0.8, label="linha de base (segmento PR)")
         ax.axvspan(t_quadro[seg_pr][0], t_quadro[seg_pr][-1], color="gold", alpha=0.3, label="segmento PR")
         ax.plot(t_quadro[k_pico], xs[k_pico], "o", color="black", markersize=6, label="pico da T")
@@ -282,8 +291,8 @@ def plotar_resumo_promediado(promediado, fim_t, t_quadro, t_ini_qrs, t_fim_qrs, 
     qrs = t_fim_qrs - t_ini_qrs
     fig, ax = plt.subplots(figsize=(12, 5))
     for nome in promediado:
-        ax.plot(t_quadro, promediado[nome], color=CORES[nome], linewidth=1, label=f"canal {nome}")
-        ax.axvline(fim_t[nome], color=CORES[nome], linestyle=":", linewidth=1.2)
+        ax.plot(t_quadro, promediado[nome], color=cor_canal(nome), linewidth=1, label=f"canal {nome}")
+        ax.axvline(fim_t[nome], color=cor_canal(nome), linestyle=":", linewidth=1.2)
     ax.axvspan(t_ini_qrs, t_fim_qrs, color="gold", alpha=0.3, label=f"QRS ({qrs:.1f} ms)")
     ax.annotate("", xy=(t_ini_qrs + qt_prom, -7.2), xytext=(t_ini_qrs, -7.2),
                 arrowprops=dict(arrowstyle="<->", color="black"))
@@ -311,8 +320,8 @@ def plotar_qt_tempo(medidas, arquivo):
     ok = ~np.isnan(rr_ant)
     fig, axs = plt.subplots(2, 1, figsize=(13, 7), sharex=True)
     for nome, qt in medidas["qt_bat"].items():
-        axs[0].plot(t_qt, qt, ".", color=CORES[nome], markersize=3, label=f"QT canal {nome}")
-    axs[0].plot(t_qt, medidas["qt_global"], "-", color="black", linewidth=0.7, label="QT global (maior dos 3)")
+        axs[0].plot(t_qt, qt, ".", color=cor_canal(nome), markersize=3, label=f"QT canal {nome}")
+    axs[0].plot(t_qt, medidas["qt_global"], "-", color="black", linewidth=0.7, label="QT global (maior entre os canais)")
     axs[0].set_title("Intervalo QT de cada batimento")
     axs[0].set_ylabel("QT (ms)")
     axs[0].legend(loc="lower right", fontsize=8, ncol=4)
