@@ -200,9 +200,12 @@ forma_ok = rho_melhor >= limiar_rho
 t_bat, marcas_det_4k = utils_c.calcular_instantes(picos, fs, L, marcas_4k, marcas_alinhadas,
                                                   forma_ok, fs_novo)
 RR_ms, t_RR = utils_c.calcular_intervalos_rr(t_bat)
-ectopicos, envolve_ext = utils_c.identificar_ectopicos(rho_melhor, limiar_rho, marcas_4k, marcas_det_4k)
-print(f"Batimentos ectópicos: {np.sum(ectopicos)} "
-      f"(em {', '.join(f'{x:.1f} s' for x in t_bat[ectopicos])})")
+ectopicos, envolve_ext, tipo_bat = utils_c.identificar_ectopicos(t_bat, rho_melhor, limiar_rho,
+                                                                marcas_4k, marcas_det_4k)
+print(f"Batimentos ectópicos (prematuros): {np.sum(ectopicos)}")
+for k in np.where(tipo_bat != "normal")[0]:
+    print(f"   {t_bat[k]:6.1f} s: {tipo_bat[k]}"
+          + (" (sai da série NN)" if ectopicos[k] else " (fica na série NN)"))
 print(f"\nIntervalos RR: {len(RR_ms)} intervalos de {len(t_bat)} batimentos")
 print(f"   média = {np.mean(RR_ms):.1f} ms | desvio padrão = {np.std(RR_ms):.1f} ms | "
       f"mín = {RR_ms.min():.1f} ms | máx = {RR_ms.max():.1f} ms")
@@ -211,7 +214,7 @@ print(f"   sem os 2 intervalos da extrassístole: média = {np.mean(normais):.1f
       f"desvio padrão = {np.std(normais):.1f} ms | mín = {normais.min():.1f} | máx = {normais.max():.1f} ms")
 pd.DataFrame({"Tempo_s": t_RR, "RR_ms": RR_ms, "EnvolveEctopico": envolve_ext}).to_csv(
     dir_c / "intervalos_rr.csv", index=False)
-utils_c.plotar_rr(t_RR, RR_ms, envolve_ext, dir_c / "RR_tempo.png")
+utils_c.plotar_rr(t_RR, RR_ms, envolve_ext, dir_c / "RR_tempo.png", t_bat, tipo_bat)
 
 # ===================== Item d: QRS, QT e QTc =====================
 # ---- Passo 1: início do QRS no promediado ----
