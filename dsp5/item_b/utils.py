@@ -314,8 +314,8 @@ def plotar_alinhamento_exemplo(canais_4k, marcas_4k, t_4k, alinhamento, qrs_ini,
                                desloc_max, fs_novo, arquivo):
     """Salva o alinhamento passo a passo de um batimento com deslocamento grande.
 
-    Exemplo: o primeiro batimento do grupo "-4 ms" (deslocamento <= -12 amostras)
-    que seja parecido com o modelo (correlação > 0,9).
+    Exemplo: o primeiro batimento parecido com o modelo (correlação > 0,9) com um
+    deslocamento grande (pelo menos 3/4 do maior deslocamento entre esses batimentos).
 
     Args:
         canais_4k, marcas_4k, t_4k: Canais interpolados, marcas e eixo de tempo.
@@ -328,7 +328,9 @@ def plotar_alinhamento_exemplo(canais_4k, marcas_4k, t_4k, alinhamento, qrs_ini,
     deslocamentos = alinhamento["deslocamentos"]
     desloc_melhor = alinhamento["desloc_melhor"]
     rho_melhor = alinhamento["rho_melhor"]
-    ex = np.where((desloc_melhor <= -12) & (rho_melhor > 0.9))[0][0]
+    parecidos = rho_melhor > 0.9
+    grande = np.abs(desloc_melhor) >= 0.75 * np.max(np.abs(desloc_melhor[parecidos]))
+    ex = np.where(parecidos & grande)[0][0]
     m_ex = marcas_4k[ex]
     s_ex = desloc_melhor[ex]
     t_qrs = np.arange(qrs_ini, qrs_fim) / fs_novo * 1000

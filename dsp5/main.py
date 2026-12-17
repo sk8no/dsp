@@ -23,6 +23,13 @@ from item_e import utils as utils_e
 from item_f import utils as utils_f
 from item_g import utils as utils_g
 
+# ===================== Parâmetros =====================
+# (fixos por enquanto; na interface, viram entradas do usuário)
+REDE_FREQUENCIA = "auto"   # "auto" (usa o diagnóstico), 50, 60 ou None (sem filtro)
+REDE_LIMIAR_DB = 3.0       # altura mínima do pico de rede para filtrar no modo "auto" (dB)
+LMS_TAU = 1.0              # constante de tempo da adaptação do LMS (s): mu = 1 / (tau·fs)
+MASCARA_FOLGA = 0.050      # folga em volta das amostras saturadas (s)
+
 pasta = Path(__file__).parent
 for item in "abcdefg":
     (pasta / f"item_{item}").mkdir(exist_ok=True)
@@ -35,8 +42,43 @@ print(f"{len(t)} amostras | fs = {fs:.0f} Hz | duração = {len(t) / fs:.1f} s (
 # Antes de processar: olhar os dados carregados e o espectro, para decidir se é preciso filtrar
 qualidade = utils_a.verificar_qualidade(t_arquivo, canais, fs)
 sqi = utils_a.calcular_indices_qualidade(canais, fs)                                    # índices de qualidade
-utils_a.plotar_qualidade(t, canais, qualidade, sqi, fs, dir_a / "ecg_qualidade.png")    # testes no tempo
+
+# Máscara: amostras saturadas + uma folga (o sinal não é alterado; usada mais adiante)
+mascara = utils_a.criar_mascara(qualidade, len(t), fs, MASCARA_FOLGA)
+print("Máscara (não confiável): " + " | ".join(f"{n} {m.sum() / fs:.2f} s" for n, m in mascara.items()))
+utils_a.plotar_qualidade(t, canais, qualidade, sqi, fs, dir_a / "ecg_qualidade.png", mascara)  # testes no tempo
+# (daqui em diante, "canais" é o sinal sem a rede, e é ele que as figuras mostram)
+
 utils_a.plotar_espectro(canais, fs, qualidade, dir_a / "ecg_espectro.png")             # testes em frequência
+
+# ---- Filtro da rede elétrica: cancelador adaptativo LMS (Módulo G) ----
+# Por que não um notch: o QRS também tem energia em 50 Hz. O notch tira essa parte
+# do QRS e deixa uma oscilação de 50 Hz de ~±1 s presa a cada batimento, que a
+# promediação não remove. O LMS com referência gerada (cosseno e seno da rede), sem
+# aprender durante o QRS, remove a rede sem deformar o batimento.
+f_rede, motivo = utils_a.escolher_frequencia_rede(qualidade, canais, fs, REDE_FREQUENCIA, REDE_LIMIAR_DB)
+print(f"Filtro da rede: {motivo}")
+if f_rede is not None:
+    # O LMS precisa saber onde estão os QRS: detecção no sinal bruto (a média móvel de
+    # 40 ms da detecção já atenua a rede, então as marcas não dependem do filtro).
+    _, _, s_det_bruto, _ = utils_b.calcular_sinal_deteccao(canais, fs)
+    marcas_brutas, _ = utils_b.detectar_batimentos(s_det_bruto, fs)
+    congelar = utils_a.mascara_qrs(marcas_brutas, len(t), fs)
+    canais_brutos = canais
+    canais, amp_rede = utils_a.filtrar_rede_lms(canais_brutos, f_rede, fs, LMS_TAU, congelar)
+    print(f"   LMS: tau = {LMS_TAU} s (mu = 1/{LMS_TAU * fs:.0f}) | sem aprender em "
+          f"{congelar.mean() * 100:.0f}% das amostras (QRS) | amplitude da rede antes -> depois: " +
+          " / ".join(f"{n} {utils_a._amplitude_rede(canais_brutos[n], fs, f_rede):.3f} -> "
+                     f"{utils_a._amplitude_rede(canais[n], fs, f_rede):.3f}" for n in canais))
+    utils_a.plotar_lms(t, canais_brutos, canais, amp_rede, congelar, f_rede, fs, dir_a / "rede_lms.png")
+    # As mesmas verificações em frequência, agora no sinal sem a rede
+    qualidade_limpo = utils_a.verificar_qualidade(t_arquivo, canais, fs)
+    utils_a.plotar_espectro(canais, fs, qualidade_limpo, dir_a / "ecg_espectro_sem_rede.png",
+                            titulo="Espectro de amplitude depois do filtro da rede (LMS)")
+    print("   rede depois do filtro: " + " / ".join(
+        f"{n} {r['rede_db'][round(f_rede / 10) * 10]:.1f}" for n, r in qualidade_limpo["canais"].items())
+        + " dB acima da vizinhança")
+
 
 L = 4                                     # fator de interpolação
 fs_novo = fs * L

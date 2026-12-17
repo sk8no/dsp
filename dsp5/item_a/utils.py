@@ -262,7 +262,7 @@ def calcular_indices_qualidade(canais, fs, duracao_janela=10.0, limite_base=0.5,
     return resultado
 
 
-def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo):
+def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
     """Salva o sinal carregado com os problemas marcados e um quadro com os testes.
 
     Marcas no gráfico: linha de base estimada (preto), amostras saturadas (vermelho),
@@ -274,6 +274,7 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo):
         qualidade: Saída de ``verificar_qualidade``.
         sqi: Saída de ``calcular_indices_qualidade`` (vira uma faixa colorida embaixo:
             verde = janela dentro do critério, vermelho = fora).
+        mascara: Saída de ``criar_mascara`` (sombreada em cinza), ou None.
         fs: Frequência de amostragem, em Hz.
         arquivo: Caminho do PNG.
     """
@@ -294,6 +295,12 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo):
         for k, (i, f) in enumerate(r["parados"]):
             ax.axvspan(t[i], t[f - 1], color="tab:orange", alpha=0.4,
                        label="trecho parado" if k == 0 else None)
+        if mascara is not None and mascara[nome].any():
+            m = mascara[nome].astype(int)
+            bordas = np.diff(np.concatenate([[0], m, [0]]))
+            for k, (i, f) in enumerate(zip(np.where(bordas == 1)[0], np.where(bordas == -1)[0])):
+                ax.axvspan(t[i], t[f - 1], color="tab:gray", alpha=0.3,
+                           label=f"máscara (saturação + folga): {(f - i) / fs:.2f} s" if k == 0 else None)
         for k, (i, f) in enumerate(r["blocos_salto"]):
             ax.axvspan(t[i], t[min(f, len(t) - 1)], color="tab:red", alpha=0.15,
                        label="salto brusco" if k == 0 else None)
@@ -370,7 +377,8 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo):
     fig.savefig(arquivo, dpi=150)
 
 
-def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=0.5):
+def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=0.5,
+                    titulo="Espectro de amplitude do sinal carregado"):
     """Salva o espectro de cada canal com as verificações em frequência.
 
     Colunas: espectro inteiro (0 a fs/2, log), zoom de 0 a 6 Hz (linear: linha de base
@@ -385,6 +393,7 @@ def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=
         arquivo: Caminho do PNG.
         f_rede: Frequências da rede marcadas.
         corte_base: Limite da faixa de linha de base, em Hz.
+        titulo: Título da figura (a mesma figura é feita antes e depois do filtro da rede).
     """
     nomes = list(canais)
     res = qualidade["canais"]
@@ -466,7 +475,253 @@ def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=
               "outros = harmônicos de uma interferência periódica.",
               transform=ax_t.transAxes, fontsize=8.5, va="top")
     ax_t.set_title("Verificações em frequência", fontsize=11)
-    fig.suptitle("Espectro de amplitude do sinal carregado")
+    fig.suptitle(titulo)
+    plt.tight_layout()
+    fig.savefig(arquivo, dpi=150)
+
+
+# ============================ Filtro da rede elétrica (LMS) ============================
+
+def escolher_frequencia_rede(qualidade, canais, fs, modo="auto", limiar_db=3.0, f_rede=(50, 60)):
+    """Decide se há rede a remover e estima a frequência exata.
+
+    No modo "auto", usa o diagnóstico de ``verificar_qualidade``: soma, nos três canais,
+    os dB do pico acima da vizinhança em 50 e em 60 Hz e escolhe a frequência com mais
+    evidência, desde que ela passe de ``limiar_db`` em pelo menos um canal.
+
+    A frequência exata é o pico do espectro a ±0,5 Hz da nominal, no canal com mais
+    rede (aqui dá 49,97 Hz, e não 50). Ela importa: a referência do LMS é uma senoide
+    gerada pelo programa, e uma diferença de frequência vira uma fase que gira e que o
+    filtro precisaria perseguir o tempo todo.
+
+    Args:
+        qualidade: Saída de ``verificar_qualidade``.
+        canais: Dicionário {"X", "Y", "Z"}.
+        fs: Frequência de amostragem, em Hz.
+        modo: "auto", uma frequência nominal em Hz (força) ou None (sem filtro).
+        limiar_db: Altura mínima do pico, em dB, para considerar a rede presente.
+        f_rede: Frequências nominais candidatas, em Hz.
+
+    Returns:
+        Tupla (f0, motivo): frequência exata em Hz (ou None) e um texto explicando.
+    """
+    res = qualidade["canais"]
+    if modo is None:
+        return None, "filtro da rede desligado pelo parâmetro"
+    if modo == "auto":
+        evidencia = {f: sum(r["rede_db"][f] for r in res.values()) for f in f_rede}
+        nominal = max(evidencia, key=evidencia.get)
+        picos = " / ".join(f"{nome} {r['rede_db'][nominal]:.1f}" for nome, r in res.items())
+        if max(r["rede_db"][nominal] for r in res.values()) < limiar_db:
+            return None, f"nenhum pico de rede passa de {limiar_db} dB ({nominal} Hz: {picos} dB): sem filtro"
+        motivo = f"rede detectada em {nominal} Hz ({picos} dB acima da vizinhança)"
+    else:
+        nominal = modo
+        motivo = f"frequência forçada pelo parâmetro: {nominal} Hz"
+    canal = max(res, key=lambda n: res[n]["rede_db"].get(nominal, 0))
+    f, amp = espectro(canais[canal], fs)
+    perto = np.abs(f - nominal) <= 0.5
+    f0 = float(f[perto][np.argmax(amp[perto])])
+    return f0, motivo + f" | frequência exata: {f0:.2f} Hz (pico no canal {canal})"
+
+
+def mascara_qrs(marcas, n_amostras, fs, antes=0.100, depois=0.150):
+    """Marca os trechos em volta de cada QRS, onde o LMS não deve aprender.
+
+    O QRS tem energia em 50 Hz. Se o LMS aprendesse ali, tomaria essa parte do QRS
+    por rede, ajustaria os pesos e depois "desaprenderia" devagar: o resultado é uma
+    oscilação de 50 Hz presa a cada batimento (o mesmo defeito do notch).
+    De -100 a +150 ms cobre o QRS com folga, inclusive o das extrassístoles, mais largo.
+
+    Args:
+        marcas: Índices das marcas dos batimentos (detecção no sinal bruto).
+        n_amostras: Número de amostras do sinal.
+        fs: Frequência de amostragem, em Hz.
+        antes, depois: Trecho em volta da marca, em segundos.
+
+    Returns:
+        Vetor booleano (True = não aprender nesta amostra).
+    """
+    m = np.zeros(n_amostras, dtype=bool)
+    for k in marcas:
+        m[max(k - int(antes * fs), 0):min(k + int(depois * fs), n_amostras)] = True
+    return m
+
+
+def filtrar_rede_lms(canais, f0, fs, tau, congelar):
+    """Remove a rede com o cancelador adaptativo LMS de Widrow (Módulo G, Figuras 3, 11 e 12).
+
+    Notação da aula:
+        y_k  sinal contaminado (o canal de ECG)
+        x_k  referência: aqui, X_k = [cos(2·pi·f0·k/fs), sin(2·pi·f0·k/fs)], gerada pelo
+             programa (não gravamos a rede, mas sabemos a frequência). Com um cosseno e
+             um seno, os 2 pesos representam qualquer amplitude e fase de rede.
+        ñ_k  = W_kᵀ·X_k, a estimativa da rede
+        e_k  = y_k - ñ_k, o erro, que é também a saída (o ECG limpo)
+        W_k+1 = W_k + 2·mu·e_k·X_k
+
+    Decisões de projeto:
+    - mu pela constante de tempo: com cosseno e seno de amplitude 1, cada componente tem
+      potência 1/2, e os pesos se aproximam do valor ótimo como (1 - mu)^k, ou seja,
+      constante de tempo de ~1/mu amostras. Então mu = 1 / (tau·fs). Com tau = 1 s,
+      mu = 1/1000: acompanha as variações da rede em Z (com 3 s, o pico de 50 Hz em Z
+      ficava 6 dB acima dos vizinhos; com 1 s, 1 dB). A condição da aula,
+      0 < mu < 1/lambda_max = 2, fica folgada.
+    - Variação nossa (não está na aula): nas amostras de ``congelar`` (os QRS) o filtro
+      continua subtraindo a rede (e_k = y_k - ñ_k), mas não atualiza os pesos. Sem isso
+      o LMS se comporta como um notch e deforma o QRS.
+    - Os pesos aprendem só com a parte RÁPIDA do erro. Antes do laço, tiramos do sinal a
+      sua média móvel de exatamente um período da rede (20 ms em 50 Hz): essa média
+      contém a linha de base e a onda T, mas não contém a rede (a média de um período
+      inteiro de uma senoide é zero). Sem isso, a T e a linha de base "empurram" os pesos
+      a cada batimento, e o filtro deforma o promediado (pior quanto mais rápido for o LMS).
+      A saída continua sendo o sinal completo menos a rede estimada: e_k = y_k - ñ_k.
+    - Os pesos começam em zero: o primeiro ~tau segundos é o tempo de aprender (a figura
+      mostra).
+
+    Args:
+        canais: Dicionário {"X", "Y", "Z"}.
+        f0: Frequência exata da rede, em Hz.
+        fs: Frequência de amostragem, em Hz.
+        tau: Constante de tempo da adaptação, em segundos.
+        congelar: Vetor booleano (True = não atualizar os pesos nesta amostra).
+
+    Returns:
+        Tupla (limpos, amplitude): canais sem a rede e, por canal, a amplitude da rede
+        estimada a cada amostra (raiz de w1² + w2²), para acompanhar a adaptação.
+    """
+    mu = 1 / (tau * fs)
+    k = np.arange(len(congelar))
+    x1 = np.cos(2 * np.pi * f0 * k / fs)          # X_k = [x1_k, x2_k]
+    x2 = np.sin(2 * np.pi * f0 * k / fs)
+    n_periodo = int(round(fs / f0))                # amostras em um período da rede
+    limpos, amplitude = {}, {}
+    for nome, y in canais.items():
+        # parte rápida: sinal menos a média móvel de um período (sai a T e a linha de base)
+        y_rapido = y - np.convolve(y, np.ones(n_periodo) / n_periodo, mode="same")
+        e = np.empty(len(y))
+        w1_hist = np.empty(len(y))
+        w2_hist = np.empty(len(y))
+        w1 = w2 = 0.0                              # W_0 = 0
+        # Laço explícito, como o código da Figura 12 (amostra a amostra: o peso de agora
+        # depende do erro de antes, então não dá para vetorizar).
+        for i in range(len(y)):
+            n_est = w1 * x1[i] + w2 * x2[i]        # ñ_k = W_kᵀ·X_k
+            e[i] = y[i] - n_est                    # e_k = y_k - ñ_k (saída)
+            if not congelar[i]:
+                g = 2 * mu * (y_rapido[i] - n_est)  # 2·mu·e_k, com a parte rápida do erro
+                w1 += g * x1[i]                    # W_k+1 = W_k + 2·mu·e_k·X_k
+                w2 += g * x2[i]
+            w1_hist[i], w2_hist[i] = w1, w2
+        limpos[nome] = e
+        amplitude[nome] = np.hypot(w1_hist, w2_hist)
+    return limpos, amplitude
+
+
+def criar_mascara(qualidade, n_amostras, fs, folga):
+    """Máscara das amostras em que o sinal não é confiável, por canal.
+
+    Marca as amostras saturadas e uma folga de cada lado. O sinal não é alterado: as
+    etapas seguintes consultam a máscara (ex.: rejeitar batimentos marcados).
+
+    Args:
+        qualidade: Saída de ``verificar_qualidade``.
+        n_amostras: Número de amostras do sinal.
+        fs: Frequência de amostragem, em Hz.
+        folga: Folga de cada lado, em segundos.
+
+    Returns:
+        Dicionário de canal para vetor booleano (True = não confiável).
+    """
+    n_folga = int(np.ceil(folga * fs))
+    mascara = {}
+    for nome, r in qualidade["canais"].items():
+        m = np.zeros(n_amostras, dtype=bool)
+        for i, f in r["saturacao"]:
+            m[max(i - n_folga, 0):min(f + n_folga, n_amostras)] = True
+        mascara[nome] = m
+    return mascara
+
+
+def _amplitude_rede(x, fs, f0):
+    """Amplitude da senoide em f0 (FFT com janela de Hann, maior valor a ±0,5 Hz)."""
+    x = x - np.mean(x)
+    w = np.hanning(len(x))
+    f = np.fft.rfftfreq(len(x), 1 / fs)
+    amp = 2 * np.abs(np.fft.rfft(x * w)) / np.sum(w)
+    return float(np.max(amp[np.abs(f - f0) <= 0.5]))
+
+
+def plotar_lms(t, canais, limpos, amplitude, congelar, f0, fs, arquivo, meia_janela=0.6):
+    """Salva a figura do filtro LMS: adaptação, espectros e um trecho antes e depois.
+
+    Painéis:
+    1) amplitude da rede estimada pelo LMS ao longo do registro, por canal (mostra o
+       tempo de aprender no início e o salto de Z aos 170 s);
+    2) espectro de cada canal antes (preto) e depois, a ±5 Hz da rede;
+    3) o trecho de ~1,2 s em que o filtro mais removeu (canal e instante escolhidos
+       pelos dados), com os trechos de QRS em que ele não aprende.
+
+    Args:
+        t: Eixo de tempo, em segundos.
+        canais, limpos: Canais antes e depois do LMS.
+        amplitude: Amplitude da rede estimada, por canal (de ``filtrar_rede_lms``).
+        congelar: Vetor booleano dos trechos sem adaptação.
+        f0: Frequência da rede, em Hz.
+        fs: Frequência de amostragem, em Hz.
+        arquivo: Caminho do PNG.
+        meia_janela: Metade da duração do trecho do painel 3, em segundos.
+    """
+    fig = plt.figure(figsize=(17, 12))
+    grade = fig.add_gridspec(3, 3, height_ratios=[0.9, 1, 1.1])
+
+    ax = fig.add_subplot(grade[0, :])
+    passo = int(fs / 10)                               # 10 pontos por segundo bastam
+    for nome, a in amplitude.items():
+        ax.plot(t[::passo], a[::passo], color=CORES[nome], linewidth=1, label=f"canal {nome}")
+    ax.set_title(f"Amplitude da rede ({f0:.2f} Hz) estimada pelo LMS: raiz de w1² + w2²")
+    ax.set_xlabel("Tempo (s)")
+    ax.set_ylabel("Amplitude")
+    ax.set_xlim(t[0], t[-1])
+    ax.legend(loc="upper left", fontsize=8)
+    ax.grid(True, alpha=0.3)
+
+    for col, (nome, x) in enumerate(canais.items()):
+        ax = fig.add_subplot(grade[1, col])
+        for sinal_, cor, rotulo in [(x, "black", "antes"), (limpos[nome], CORES[nome], "depois")]:
+            fe, amp = espectro(sinal_, fs)
+            s_ = np.abs(fe - f0) <= 5                  # ±5 Hz em volta da rede
+            ax.plot(fe[s_], amp[s_], color=cor, linewidth=0.6, label=rotulo)
+        ax.set_yscale("log")
+        ax.set_title(f"Canal {nome}: rede {_amplitude_rede(x, fs, f0):.3f} -> "
+                     f"{_amplitude_rede(limpos[nome], fs, f0):.3f}")
+        ax.set_xlabel("Frequência (Hz)")
+        ax.legend(loc="upper right", fontsize=8)
+        ax.grid(True, alpha=0.3)
+
+    removido = {nome: x - limpos[nome] for nome, x in canais.items()}
+    canal = max(removido, key=lambda n: np.std(removido[n]))
+    n_jan = int(2 * meia_janela * fs)
+    energia = np.convolve(removido[canal] ** 2, np.ones(n_jan), mode="same")
+    centro = t[np.argmax(energia)]
+    sel = (t >= centro - meia_janela) & (t <= centro + meia_janela)
+    ax = fig.add_subplot(grade[2, :])
+    ax.plot(t[sel], canais[canal][sel], color="tab:gray", linewidth=0.8, label="antes")
+    ax.plot(t[sel], limpos[canal][sel], color=CORES[canal], linewidth=1, label="depois do LMS")
+    deslocamento = np.min(canais[canal][sel]) - 0.5
+    ax.plot(t[sel], removido[canal][sel] + deslocamento, color="tab:red", linewidth=0.8,
+            label="rede estimada e subtraída (deslocada para baixo)")
+    c_sel = congelar[sel].astype(int)
+    bordas = np.diff(np.concatenate([[0], c_sel, [0]]))
+    t_sel = t[sel]
+    for k, (i, f) in enumerate(zip(np.where(bordas == 1)[0], np.where(bordas == -1)[0])):
+        ax.axvspan(t_sel[i], t_sel[f - 1], color="gold", alpha=0.25,
+                   label="QRS: o LMS subtrai, mas não aprende" if k == 0 else None)
+    ax.set_title(f"Canal {canal}: trecho de {2 * meia_janela:.1f} s em que o filtro mais removeu")
+    ax.set_xlabel("Tempo (s)")
+    ax.set_ylabel("Amplitude")
+    ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=4, fontsize=8)   # fora do traçado
+    ax.grid(True, alpha=0.3)
     plt.tight_layout()
     fig.savefig(arquivo, dpi=150)
 
