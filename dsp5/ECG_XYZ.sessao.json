@@ -11,7 +11,7 @@
     "rede_frequencia": "auto",
     "rede_limiar_db": 3.0,
     "lms_tau": 1.0,
-    "fator_interpolacao": 4,
+    "fator_interpolacao": 5,
     "janela_vista": [
       180.0,
       190.0
@@ -23,8 +23,8 @@
     "fator_rms": 2.5,
     "rejeitado_mostrado": 1,
     "fs_rr": 4.0,
-    "duracao_pedaco_welch": 128,
-    "ordem_ar": 24
+    "duracao_pedaco_welch": 120,
+    "ordem_ar": 10
   },
   "decisoes_manuais": []
 }
