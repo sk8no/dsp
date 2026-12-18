@@ -126,7 +126,7 @@ def plotar_rr(t_rr, rr_ms, envolve_ext, arquivo, t_bat=None, tipo=None):
     Args:
         t_rr, rr_ms: Instantes e intervalos RR.
         envolve_ext: Máscara dos RR que envolvem ectópico.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
         t_bat, tipo: Instantes e classificação dos batimentos (marca os artefatos, que
             ficam na série NN), ou None.
     """
@@ -144,4 +144,6 @@ def plotar_rr(t_rr, rr_ms, envolve_ext, arquivo, t_bat=None, tipo=None):
     ax.legend(loc="upper right", fontsize=8)
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig

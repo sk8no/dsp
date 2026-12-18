@@ -103,7 +103,7 @@ def plotar_deteccao_etapas(t, canais, derivadas, s_bruto, s_det, n_media, limiar
         derivadas, s_bruto, s_det, n_media: Saídas de ``calcular_sinal_deteccao``.
         limiar, picos: Saídas de ``detectar_batimentos``.
         t_ini, t_fim: Intervalo mostrado, em segundos.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     j = (t >= t_ini) & (t <= t_fim)
     pj = picos[(t[picos] >= t_ini) & (t[picos] <= t_fim)]       # batimentos dentro da janela
@@ -133,7 +133,9 @@ def plotar_deteccao_etapas(t, canais, derivadas, s_bruto, s_det, n_media, limiar
     axs[2, 0].set_ylabel("c) soma dos quadrados")
     axs[3, 0].set_ylabel("d) suavizado")
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 # ============================ Passo 2: enquadramento ============================
@@ -194,7 +196,7 @@ def plotar_enquadramento(t, canais, t_4k, marcas_4k, antes, depois, t_ini, t_fim
         marcas_4k: Marcas enquadradas.
         antes, depois: Limites da janela, em segundos.
         t_ini, t_fim: Intervalo mostrado, em segundos.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     j = (t >= t_ini) & (t <= t_fim)
     fig, ax = plt.subplots(figsize=(14, 4.5))
@@ -217,7 +219,9 @@ def plotar_enquadramento(t, canais, t_4k, marcas_4k, antes, depois, t_ini, t_fim
     ax.legend(loc="upper right", fontsize=8)
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 # ============================ Passo 3: alinhamento ============================
@@ -287,7 +291,7 @@ def plotar_alinhamento(quadros, quadros_alinhados, t_quadro, arquivo, zoom=None)
     Args:
         quadros, quadros_alinhados: Recortes antes e depois do alinhamento.
         t_quadro: Eixo de tempo dentro do recorte, em ms.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
         zoom: Tupla (início, fim) em ms para ampliar o QRS, ou None.
     """
     zq = np.ones(len(t_quadro), dtype=bool) if zoom is None else \
@@ -308,7 +312,9 @@ def plotar_alinhamento(quadros, quadros_alinhados, t_quadro, arquivo, zoom=None)
     for col in range(2):
         axs[-1, col].set_xlabel("Tempo em relação à marca (ms)")
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_alinhamento_exemplo(canais_4k, marcas_4k, t_4k, alinhamento, qrs_ini, qrs_fim,
@@ -323,7 +329,7 @@ def plotar_alinhamento_exemplo(canais_4k, marcas_4k, t_4k, alinhamento, qrs_ini,
         alinhamento: Saída de ``alinhar``.
         qrs_ini, qrs_fim, desloc_max: Parâmetros do alinhamento, em amostras.
         fs_novo: Frequência do sinal interpolado, em Hz.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     modelo = alinhamento["modelo"]
     deslocamentos = alinhamento["deslocamentos"]
@@ -366,7 +372,9 @@ def plotar_alinhamento_exemplo(canais_4k, marcas_4k, t_4k, alinhamento, qrs_ini,
     for ax in axs:
         ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 # ============================ Passo 4: rejeição ============================
@@ -392,38 +400,6 @@ def batimentos_mascarados(mascara, t_bat, antes, depois, fs):
         fim = min(int(round((tb + depois) * fs)), n)
         ms_mascarados[k] = np.sum(qualquer[ini:fim]) / fs * 1000
     return ms_mascarados > 0, ms_mascarados
-
-
-def ler_decisoes_manuais(arquivo):
-    """Lê as decisões manuais de rejeição (feitas pelo usuário na interface).
-
-    Formato do CSV: uma linha por batimento, colunas ``tempo_s`` (instante do batimento,
-    em s) e ``decisao`` ("aceitar" ou "rejeitar"). O batimento é achado pelo instante,
-    e não pelo índice, para a decisão continuar valendo se a detecção mudar um pouco.
-
-    Args:
-        arquivo: Caminho do CSV.
-
-    Returns:
-        Dicionário {tempo_s: True (aceitar) ou False (rejeitar)}; vazio se não houver arquivo.
-    """
-    if not arquivo.exists():
-        return {}
-    tabela = np.genfromtxt(arquivo, delimiter=",", names=True, dtype=None, encoding="utf-8")
-    return {float(tempo): str(decisao).strip() == "aceitar"
-            for tempo, decisao in np.atleast_1d(tabela[["tempo_s", "decisao"]])}
-
-
-def salvar_decisoes_manuais(arquivo, decisoes):
-    """Salva as decisões manuais (para a interface; o formato está em ``ler_decisoes_manuais``).
-
-    Args:
-        arquivo: Caminho do CSV.
-        decisoes: Dicionário {tempo_s: True (aceitar) ou False (rejeitar)}.
-    """
-    linhas = ["tempo_s,decisao"] + [f"{tempo:.3f},{'aceitar' if aceitar else 'rejeitar'}"
-                                    for tempo, aceitar in sorted(decisoes.items())]
-    arquivo.write_text("\n".join(linhas) + "\n", encoding="utf-8")
 
 
 def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5, mascarados=None,
@@ -462,7 +438,8 @@ def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5, masc
         fator_rms: Múltiplo da mediana dos RMS usado como limite.
         mascarados: Booleano por batimento (de ``batimentos_mascarados``), ou None.
         t_bat: Instante de cada batimento, em s (necessário para as decisões manuais).
-        decisoes_manuais: Dicionário {tempo_s: True/False} (de ``ler_decisoes_manuais``).
+        decisoes_manuais: Dicionário {tempo_s: True (aceitar) / False (rejeitar)}, guardado
+            no arquivo de sessão (ver ``analise.py``).
         tolerancia: Distância máxima, em s, entre o instante salvo e o batimento.
         n_perto: Quantos aceitos mais perto do limite listar (para revisão).
         prematuros: Booleano por batimento enquadrado (item C), ou None.
@@ -529,7 +506,7 @@ def plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_masc
     mais perto do limite, para revisão. Embaixo: o batimento da ``posicao`` escolhida
     na tabela (1 = o pior rejeitado) em todos os canais, sobre a mediana dos alinhados,
     com o trecho mascarado em cinza. Na interface, ``posicao`` vira um seletor e um
-    clique alterna aceito/rejeitado (``salvar_decisoes_manuais``).
+    clique alterna aceito/rejeitado (``Analise.decidir_batimento``).
 
     Args:
         quadros_alinhados: Recortes alinhados.
@@ -541,7 +518,7 @@ def plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_masc
         t_quadro: Eixo de tempo dentro do recorte, em ms.
         mascara: Máscara do item A (canal -> vetor booleano a fs).
         fs: Frequência de amostragem da máscara, em Hz.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
         posicao: Qual linha da tabela mostrar embaixo (1 = o pior rejeitado).
         max_linhas: Máximo de linhas da tabela.
     """
@@ -597,8 +574,9 @@ def plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_masc
 
     if not len(lista):
         plt.tight_layout()
-        fig.savefig(arquivo, dpi=150)
-        return
+        if arquivo is not None:
+            fig.savefig(arquivo, dpi=150)
+        return fig
     posicao = min(max(posicao, 1), len(lista))
     i = lista[posicao - 1]
     situacao = "rejeitado" if not aceitos[i] else "aceito"
@@ -625,7 +603,9 @@ def plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_masc
              f"motivos: {motivos[i] or 'nenhum'}",
              ha="center", fontsize=11, weight="bold")
     plt.tight_layout(rect=(0, 0, 1, 1), h_pad=4)
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 # ============================ Passo 5: promediação ============================
@@ -672,7 +652,7 @@ def plotar_marca_x_picos(promediado, vm_sem_filtro, t_quadro, fs_novo, fator, ar
         t_quadro: Eixo de tempo dentro do recorte, em ms.
         fs_novo: Frequência do sinal interpolado, em Hz.
         fator: Fator de interpolação (para pôr a derivada na escala de 1000 Hz).
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     zq = (t_quadro >= -60) & (t_quadro <= 80)
     der_prom = {nome: derivada(promediado[nome]) * fator for nome in promediado}
@@ -711,7 +691,9 @@ def plotar_marca_x_picos(promediado, vm_sem_filtro, t_quadro, fs_novo, fator, ar
     for ax in axs:
         ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_promediado(quadros_alinhados, mediana_alinhada, promediado, aceitos, t_quadro, arquivo):
@@ -721,7 +703,7 @@ def plotar_promediado(quadros_alinhados, mediana_alinhada, promediado, aceitos, 
         quadros_alinhados, mediana_alinhada, promediado: Recortes, mediana e média.
         aceitos: Máscara dos aceitos.
         t_quadro: Eixo de tempo dentro do recorte, em ms.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     exemplo = np.where(aceitos)[0][0]         # um batimento aceito qualquer
     fig, axs = plt.subplots(len(promediado), 1, figsize=(11, 3.3 * len(promediado)), sharex=True,
@@ -739,7 +721,9 @@ def plotar_promediado(quadros_alinhados, mediana_alinhada, promediado, aceitos, 
         ax.grid(True, alpha=0.3)
     axs[-1].set_xlabel("Tempo em relação à marca (ms)")
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 # ============================ Passo 6: ruído residual ============================
@@ -788,7 +772,7 @@ def plotar_ruido(promediado, ruido, t_quadro, arquivo, seg_iso=(-250, -170)):
         promediado: Batimento promediado.
         ruido: Saída de ``estimar_ruido``.
         t_quadro: Eixo de tempo dentro do recorte, em ms.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
         seg_iso: Trecho isoelétrico (início, fim) em ms.
     """
     iso = (t_quadro >= seg_iso[0]) & (t_quadro <= seg_iso[1])
@@ -808,7 +792,9 @@ def plotar_ruido(promediado, ruido, t_quadro, arquivo, seg_iso=(-250, -170)):
         ax.grid(True, alpha=0.3)
     axs[-1].set_xlabel("Tempo em relação à marca (ms)")
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 # ============================ Passo 7: passa-altas e vetor magnitude ============================
@@ -850,7 +836,7 @@ def plotar_vetor_magnitude(vm_sem_filtro, vm, ruido_vm, t_quadro, arquivo):
         vm_sem_filtro: Vetor magnitude do promediado sem filtro.
         vm, ruido_vm: Vetores magnitude e ruído residual por frequência de corte.
         t_quadro: Eixo de tempo dentro do recorte, em ms.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     fig, axs = plt.subplots(len(vm) + 1, 1, figsize=(11, 12), sharex=True)
     axs[0].plot(t_quadro, vm_sem_filtro, color="black", linewidth=1)
@@ -867,4 +853,6 @@ def plotar_vetor_magnitude(vm_sem_filtro, vm, ruido_vm, t_quadro, arquivo):
         ax.grid(True, alpha=0.3)
     axs[-1].set_xlabel("Tempo em relação à marca (ms)")
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig

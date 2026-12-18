@@ -144,7 +144,7 @@ def plotar_rr_filtrado(
         tempos_corrigidos: Instantes do RR filtrado com o atraso corrigido.
         tempos_sem_correcao: Instantes do RR filtrado sem correção do atraso.
         quantidade_termos: Número de termos da média móvel.
-        arquivo: Caminho do PNG a ser gravado.
+        arquivo: Caminho do PNG (None: só devolve a figura).
         meia_largura_zoom_s: Metade da largura do trecho ampliado, em segundos.
     """
     tempos_s = np.asarray(tempos_s, dtype=float)
@@ -199,4 +199,6 @@ def plotar_rr_filtrado(
     eixos[2].set_ylabel("Ganho")
     for eixo in eixos:
         eixo.grid(True, alpha=0.3)
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig

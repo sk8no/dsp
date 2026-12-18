@@ -212,7 +212,7 @@ def plotar_reamostragem(tempos_uniformes, reamostradas, series, removidos, arqui
         reamostradas: Dicionário de nome da série para valores reamostrados.
         series: Dicionário de nome da série para (tempos_s, valores_ms) originais.
         removidos: Tupla (tempos_s, valores_ms) dos RR removidos no item f.
-        arquivo: Caminho do PNG a ser gravado.
+        arquivo: Caminho do PNG (None: só devolve a figura).
         meia_largura_zoom_s: Metade da largura do trecho ampliado, em segundos.
     """
     tempos_rr, valores_rr = (np.asarray(v, dtype=float) for v in series["original"])
@@ -246,7 +246,9 @@ def plotar_reamostragem(tempos_uniformes, reamostradas, series, removidos, arqui
         eixo.set_xlabel("Tempo (s)")
         eixo.set_ylabel("Intervalo RR (ms)")
         eixo.grid(True, alpha=0.3)
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_espectros(espectros, titulo, arquivo, espectros_fundo=None, limite_frequencia=0.6):
@@ -255,7 +257,7 @@ def plotar_espectros(espectros, titulo, arquivo, espectros_fundo=None, limite_fr
     Args:
         espectros: Dicionário de nome da série para (frequências, densidade).
         titulo: Título do painel em escala linear.
-        arquivo: Caminho do PNG a ser gravado.
+        arquivo: Caminho do PNG (None: só devolve a figura).
         espectros_fundo: Dicionário opcional, no mesmo formato, desenhado em
             linhas finas ao fundo para comparação.
         limite_frequencia: Maior frequência mostrada, em hertz.
@@ -277,7 +279,9 @@ def plotar_espectros(espectros, titulo, arquivo, espectros_fundo=None, limite_fr
     eixos[1].set_xlabel("Frequência (Hz)")
     eixos[1].set_xlim(0, limite_frequencia)
     eixos[1].set_ylim(1e-1, None)
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_demonstracao_ruido_branco(quantidade_amostras, frequencia_amostragem,
@@ -292,12 +296,11 @@ def plotar_demonstracao_ruido_branco(quantidade_amostras, frequencia_amostragem,
         quantidade_amostras: Número de amostras do ruído (o mesmo do RR).
         frequencia_amostragem: Frequência de amostragem, em hertz.
         duracao_pedaco_s: Duração dos pedaços do Welch, em segundos.
-        arquivo: Caminho do PNG a ser gravado.
+        arquivo: Caminho do PNG (None: só devolve a figura).
         semente: Semente do gerador de números aleatórios.
 
     Returns:
-        Dicionário com média e desvio-padrão entre barras para os dois
-        métodos.
+        A figura.
     """
     ruido = np.random.default_rng(semente).normal(0, 1, quantidade_amostras)
     freq_per, dens_per = calcular_periodograma(ruido, frequencia_amostragem)
@@ -315,11 +318,9 @@ def plotar_demonstracao_ruido_branco(quantidade_amostras, frequencia_amostragem,
     eixo.set_ylabel("PSD (1/Hz)")
     eixo.legend(loc="upper right", fontsize=8)
     eixo.grid(True, alpha=0.3)
-    fig.savefig(arquivo, dpi=150)
-    return {
-        "Periodograma": (np.mean(dens_per[1:-1]), np.std(dens_per[1:-1])),
-        "Welch": (np.mean(dens_w[1:-1]), np.std(dens_w[1:-1])),
-    }
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_tamanhos_pedaco(espectro_periodograma, espectros_welch, arquivo):
@@ -329,7 +330,7 @@ def plotar_tamanhos_pedaco(espectro_periodograma, espectros_welch, arquivo):
         espectro_periodograma: Tupla (frequências, densidade) do periodograma.
         espectros_welch: Dicionário de duração do pedaço (s) para tupla
             (frequências, densidade, quantidade de pedaços).
-        arquivo: Caminho do PNG a ser gravado.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     cores = ["tab:red", "tab:orange", "tab:blue", "tab:purple"]
     fig, eixo = plt.subplots(figsize=(11, 5), constrained_layout=True)
@@ -347,7 +348,9 @@ def plotar_tamanhos_pedaco(espectro_periodograma, espectros_welch, arquivo):
     eixo.set_ylabel("PSD (ms²/Hz)")
     eixo.legend(loc="upper right", fontsize=8)
     eixo.grid(True, alpha=0.3)
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_ordem_ar(sinal, frequencia_amostragem, ordens_exemplo, espectro_periodograma,
@@ -361,7 +364,7 @@ def plotar_ordem_ar(sinal, frequencia_amostragem, ordens_exemplo, espectro_perio
         espectro_periodograma: Tupla (frequências, densidade) do periodograma.
         ordens_aic: Ordens em que o AIC foi calculado.
         aic_por_serie: Dicionário de nome da série para vetor de AIC.
-        arquivo: Caminho do PNG a ser gravado.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     cores = ["tab:red", "tab:orange", "tab:green", "tab:purple"]
     frequencias = np.linspace(0, frequencia_amostragem / 2, 2001)
@@ -390,4 +393,6 @@ def plotar_ordem_ar(sinal, frequencia_amostragem, ordens_exemplo, espectro_perio
     eixos[1].legend(fontsize=8)
     for eixo in eixos:
         eixo.grid(True, alpha=0.3)
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig

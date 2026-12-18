@@ -215,7 +215,7 @@ def plotar_inicio_qrs(promediado, e_prom, limiar_ini, k_ini, t_quadro, arquivo):
         promediado: Batimento promediado.
         e_prom, limiar_ini, k_ini: Saídas de ``inicio_qrs``.
         t_quadro: Eixo do recorte, em ms.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     zi = (t_quadro >= -80) & (t_quadro <= 30)
     fig, axs = plt.subplots(2, 1, figsize=(11, 8), sharex=True)
@@ -235,7 +235,9 @@ def plotar_inicio_qrs(promediado, e_prom, limiar_ini, k_ini, t_quadro, arquivo):
         ax.legend(loc="upper left", fontsize=8)
         ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_tangente(promediado, pontos_t, t_quadro, seg_pr, t_ini_qrs, arquivo):
@@ -246,7 +248,7 @@ def plotar_tangente(promediado, pontos_t, t_quadro, seg_pr, t_ini_qrs, arquivo):
         pontos_t: Dicionário de canal para a saída de ``fim_onda_t``.
         t_quadro, seg_pr: Eixo do recorte e máscara do segmento PR.
         t_ini_qrs: Início do QRS, em ms.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     fig, axs = plt.subplots(len(promediado), 1, figsize=(11, 3.6 * len(promediado)), sharex=True,
                             squeeze=False)
@@ -273,7 +275,9 @@ def plotar_tangente(promediado, pontos_t, t_quadro, seg_pr, t_ini_qrs, arquivo):
         ax.grid(True, alpha=0.3)
     axs[-1].set_xlabel("Tempo em relação à marca (ms)")
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_resumo_promediado(promediado, fim_t, t_quadro, t_ini_qrs, t_fim_qrs, qt_prom, qtc_bazett,
@@ -286,7 +290,7 @@ def plotar_resumo_promediado(promediado, fim_t, t_quadro, t_ini_qrs, t_fim_qrs, 
         t_quadro: Eixo do recorte, em ms.
         t_ini_qrs, t_fim_qrs: Início e fim do QRS, em ms.
         qt_prom, qtc_bazett: QT global e QTc de Bazett, em ms.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     qrs = t_fim_qrs - t_ini_qrs
     fig, ax = plt.subplots(figsize=(12, 5))
@@ -306,7 +310,9 @@ def plotar_resumo_promediado(promediado, fim_t, t_quadro, t_ini_qrs, t_fim_qrs, 
     ax.legend(loc="upper left", fontsize=8)
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_qt_tempo(medidas, arquivo):
@@ -314,7 +320,7 @@ def plotar_qt_tempo(medidas, arquivo):
 
     Args:
         medidas: Saída de ``medir_qt_batimentos``.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     t_qt, rr_ant = medidas["t_qt"], medidas["rr_ant"]
     ok = ~np.isnan(rr_ant)
@@ -332,7 +338,9 @@ def plotar_qt_tempo(medidas, arquivo):
     for ax in axs:
         ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_qtc_x_rr(rr_ms, series, arquivo):
@@ -341,7 +349,7 @@ def plotar_qtc_x_rr(rr_ms, series, arquivo):
     Args:
         rr_ms: RR anterior, em ms.
         series: Lista de tuplas (título, série).
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     fig, axs = plt.subplots(1, len(series), figsize=(18, 4), sharey=True)
     rr_reta = np.linspace(rr_ms.min(), rr_ms.max(), 10)
@@ -356,4 +364,6 @@ def plotar_qtc_x_rr(rr_ms, series, arquivo):
         ax.grid(True, alpha=0.3)
     axs[0].set_ylabel("ms")
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig

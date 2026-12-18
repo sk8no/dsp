@@ -72,7 +72,7 @@ def plotar_selecao(series, mascaras, resumo, quantidade_desvios, arquivo):
         mascaras: Dicionário de nome da série para máscara de selecionados.
         resumo: DataFrame retornado por ``resumir_selecao``.
         quantidade_desvios: Número k de desvios-padrão da faixa.
-        arquivo: Caminho do PNG a ser gravado.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     fig, eixos = plt.subplots(len(series), 1, figsize=(11, 3.8 * len(series)),
                               sharex=True, sharey=True, constrained_layout=True)
@@ -102,4 +102,6 @@ def plotar_selecao(series, mascaras, resumo, quantidade_desvios, arquivo):
     eixos[-1].set_xlabel("Tempo (s)")
     eixos[-1].xaxis.set_major_locator(MultipleLocator(30))
     fig.suptitle(f"Seleção dos intervalos RR na faixa M ± {quantidade_desvios}σ")
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig

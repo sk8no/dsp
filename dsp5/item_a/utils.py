@@ -296,7 +296,7 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
             verde = janela dentro do critério, vermelho = fora).
         mascara: Saída de ``criar_mascara`` (sombreada em cinza), ou None.
         fs: Frequência de amostragem, em Hz.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
     """
     nomes = list(canais)
     n = len(nomes)
@@ -397,7 +397,9 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
     ax_t.set_title("Verificações no tempo", fontsize=11)
     plt.tight_layout()
     _texto_abaixo_da_tabela(fig, ax_t, tabela, txt)
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=0.5,
@@ -413,7 +415,7 @@ def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=
         canais: Dicionário {"X", "Y", "Z"}.
         fs: Frequência de amostragem, em Hz.
         qualidade: Saída de ``verificar_qualidade`` (traz o espectro de cada canal).
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
         f_rede: Frequências da rede marcadas.
         corte_base: Limite da faixa de linha de base, em Hz.
         titulo: Título da figura (a mesma figura é feita antes e depois do filtro da rede).
@@ -502,7 +504,9 @@ def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=
     fig.suptitle(titulo)
     plt.tight_layout()
     _texto_abaixo_da_tabela(fig, ax_t, tabela, txt)
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 # ============================ Filtro da rede elétrica (LMS) ============================
@@ -694,7 +698,7 @@ def plotar_lms(t, canais, limpos, amplitude, congelar, f0, fs, arquivo, meia_jan
         congelar: Vetor booleano dos trechos sem adaptação.
         f0: Frequência da rede, em Hz.
         fs: Frequência de amostragem, em Hz.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
         meia_janela: Metade da duração do trecho do painel 3, em segundos.
     """
     fig = plt.figure(figsize=(17, 12))
@@ -748,7 +752,9 @@ def plotar_lms(t, canais, limpos, amplitude, congelar, f0, fs, arquivo, meia_jan
     ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), ncol=4, fontsize=8)   # fora do traçado
     ax.grid(True, alpha=0.3)
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def interpolar_polifasica(canais, fator):
@@ -780,7 +786,7 @@ def plotar_janela(t, canais, fs, t_novo, canais_novos, fs_novo, t_ini, t_fim, ar
         t, canais, fs: Eixo de tempo, canais e frequência do sinal original.
         t_novo, canais_novos, fs_novo: O mesmo para o sinal interpolado.
         t_ini, t_fim: Intervalo mostrado, em segundos.
-        arquivo: Caminho do PNG.
+        arquivo: Caminho do PNG (None: só devolve a figura).
         tam_orig, tam_novo: Tamanho dos marcadores das amostras.
     """
     j1 = (t >= t_ini) & (t <= t_fim)
@@ -799,4 +805,6 @@ def plotar_janela(t, canais, fs, t_novo, canais_novos, fs_novo, t_ini, t_fim, ar
         ax.legend(loc="upper right", fontsize=8)
     axs[-1].set_xlabel("Tempo (s)")
     plt.tight_layout()
-    fig.savefig(arquivo, dpi=150)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
