@@ -282,8 +282,113 @@ def _texto_abaixo_da_tabela(fig, ax, tabela, txt, folga=0.04):
     txt.set_y(caixa.y0 - folga)
 
 
+def _fmt(v, casas=2):
+    """Número com vírgula decimal; None vira travessão."""
+    return "—" if v is None else f"{v:.{casas}f}".replace(".", ",")
+
+
+def quadro_tempo(qualidade, sqi, fs):
+    """Quadro das verificações no tempo: uma linha por teste, uma coluna por canal.
+
+    Devolve os dados do quadro (a interface mostra como tabela; ``plotar_quadro`` desenha
+    para o PNG): título, colunas, linhas (textos), destaque (True = célula em vermelho:
+    encontrou problema) e uma nota com a amostragem da coluna de tempo.
+    """
+    res = qualidade["canais"]
+    nomes = list(res)
+    linhas = [
+        ("Valores inválidos (NaN)", [str(res[n]["invalidos"]) for n in nomes], True),
+        ("Amostras saturadas", [str(res[n]["n_saturadas"]) for n in nomes], True),
+        ("Trechos parados (≥ 20 ms)", [str(len(res[n]["parados"])) for n in nomes], True),
+        ("Blocos com salto brusco", [str(len(res[n]["blocos_salto"])) for n in nomes], True),
+        ("Resolução (passo)", [_fmt(res[n]["resolucao"], 3) for n in nomes], False),
+        ("Linha de base: faixa", [_fmt(res[n]["faixa_base"]) for n in nomes], False),
+    ]
+    textos = [[t_] + v for t_, v, _ in linhas]
+    # contagens: vermelho quando diferente de zero (equivale ao laço por célula)
+    destaque = [[False] + [alerta and v != "0" for v in vals] for _, vals, alerta in linhas]
+    # SQI: mediana das janelas e quantas janelas estão dentro do critério; vermelho se alguma fora
+    for k, (texto, ok) in CRITERIOS_SQI.items():
+        dentro = [int(np.sum(ok(sqi[n][k]))) for n in nomes]
+        total = [len(sqi[n][k]) for n in nomes]
+        textos.append([f"{k} ({texto})"] + [f"{_fmt(np.nanmedian(sqi[n][k]), 2)} | {d}/{t_}"
+                                             for n, d, t_ in zip(nomes, dentro, total)])
+        destaque.append([False] + [d < t_ for d, t_ in zip(dentro, total)])
+    a = qualidade["amostragem"]
+    nota = "Amostragem (coluna de tempo):\n" + "\n".join(
+        f"   {c} passos de {_fmt(p * 1000, 1)} ms" for p, c in zip(a["passos"], a["contagens"]))
+    nota += (f"\n   fs pela coluna = {_fmt(a['fs_coluna'], 2)} Hz (nominal {fs} Hz)"
+             f"\n   duração: {_fmt(a['duracao_coluna'], 3)} s pela coluna, "
+             f"{_fmt(a['duracao_indice'], 3)} s pelo índice")
+    return {"titulo": "Verificações no tempo", "colunas": ["Teste"] + nomes, "linhas": textos,
+            "destaque": destaque, "nota": nota}
+
+
+def quadro_frequencia(qualidade, titulo="Verificações em frequência"):
+    """Quadro das verificações em frequência (mesmo formato de ``quadro_tempo``)."""
+    res = qualidade["canais"]
+    nomes = list(res)
+    linhas = [
+        ("Rede 50 Hz (dB acima)", [res[n]["rede_db"][50] for n in nomes], 1),
+        ("Rede 60 Hz (dB acima)", [res[n]["rede_db"][60] for n in nomes], 1),
+        ("Potência < 0,5 Hz (%)", [res[n]["potencia_abaixo_base"] for n in nomes], 1),
+        ("Potência > 100 Hz (%)", [res[n]["potencia_acima_100"] for n in nomes], 3),
+        ("Queda de 10 dB (Hz)", [res[n]["borda_faixa"] for n in nomes], 0),
+        ("Picos da rede (≥ 15 dB)", [len(res[n]["picos_rede"]) for n in nomes], None),
+        ("Outros picos (≥ 15 dB)", [len(res[n]["picos_outros"]) for n in nomes], None),
+        ("Espaçamento dos outros (Hz)", [res[n]["espacamento_outros"] for n in nomes], 2),
+    ]
+    textos, destaque = [], []
+    for nome_t, vals, casas in linhas:
+        textos.append([nome_t] + [str(v) if casas is None else _fmt(v, casas) for v in vals])
+        if nome_t.startswith("Rede"):
+            marca = [v > 3 for v in vals]                # pico de rede: mais de 3 dB acima dos vizinhos
+        elif nome_t.startswith("Outros picos"):
+            marca = [v != 0 for v in vals]               # pico estreito que não é da rede
+        else:
+            marca = [False] * len(vals)
+        destaque.append([False] + marca)
+    nota = ("Rede: pico a ±0,5 Hz da frequência, comparado com o mesmo cálculo 1 a 5 Hz ao lado (dB acima).\n"
+            "Queda de 10 dB: onde o espectro suavizado cai 10 dB abaixo do nível de 55 a 70 Hz\n"
+            "   (filtro do aparelho?).\n"
+            "Picos estreitos: acima de 10 Hz, 15 dB ou mais acima do nível local (mediana de 4 Hz).\n"
+            "   Rede = até 0,5 Hz de um múltiplo de 50 Hz. Espaçamento regular entre os outros =\n"
+            "   harmônicos de uma interferência periódica.")
+    return {"titulo": titulo, "colunas": ["Teste"] + nomes, "linhas": textos, "destaque": destaque,
+            "nota": nota}
+
+
+def plotar_quadro(quadro, arquivo):
+    """Desenha um quadro de verificações (de ``quadro_tempo`` ou ``quadro_frequencia``) para o PNG."""
+    n_col = len(quadro["colunas"])
+    n_lin = len(quadro["linhas"])
+    n_nota = quadro["nota"].count("\n") + 1
+    fig = plt.figure(figsize=(4 + 1.6 * (n_col - 1), 0.6 + 0.36 * (n_lin + 1) + 0.16 * n_nota))
+    ax = fig.add_subplot(1, 1, 1)
+    ax.axis("off")
+    tabela = ax.table(cellText=quadro["linhas"], colLabels=quadro["colunas"], loc="upper center",
+                      cellLoc="center", colWidths=[0.46] + [0.54 / (n_col - 1)] * (n_col - 1))
+    tabela.auto_set_font_size(False)
+    tabela.set_fontsize(9)
+    tabela.scale(1, 1.6)
+    for (lin, col), cel in tabela.get_celld().items():
+        if lin == 0:
+            cel.set_facecolor("#dddddd")
+        elif col == 0:
+            cel.set_text_props(ha="left")
+        elif quadro["destaque"][lin - 1][col]:
+            cel.set_facecolor("#f4b6b6")
+    txt = ax.text(0.0, 0.3, quadro["nota"], transform=ax.transAxes, fontsize=8.5, va="top", family="monospace")
+    ax.set_title(quadro["titulo"], fontsize=11)
+    plt.tight_layout()
+    _texto_abaixo_da_tabela(fig, ax, tabela, txt)
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
+
+
 def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
-    """Salva o sinal carregado com os problemas marcados e um quadro com os testes.
+    """Salva o sinal carregado com os problemas marcados (o quadro dos testes é ``quadro_tempo``).
 
     Marcas no gráfico: linha de base estimada (preto), amostras saturadas (vermelho),
     trechos parados (laranja) e blocos com salto brusco (faixa vermelha).
@@ -294,15 +399,15 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
         qualidade: Saída de ``verificar_qualidade``.
         sqi: Saída de ``calcular_indices_qualidade`` (vira uma faixa colorida embaixo:
             verde = janela dentro do critério, vermelho = fora).
-        mascara: Saída de ``criar_mascara`` (sombreada em cinza), ou None.
         fs: Frequência de amostragem, em Hz.
         arquivo: Caminho do PNG (None: só devolve a figura).
+        mascara: Saída de ``criar_mascara`` (sombreada em cinza), ou None.
     """
     nomes = list(canais)
     n = len(nomes)
     res = qualidade["canais"]
-    fig = plt.figure(figsize=(19, max(3 * n + 2.5, 9)))      # altura mínima: cabe a tabela
-    grade = fig.add_gridspec(n + 1, 2, width_ratios=[2.6, 1], height_ratios=[1] * n + [0.9])
+    fig = plt.figure(figsize=(16, 3 * n + 2.5))
+    grade = fig.add_gridspec(n + 1, 1, height_ratios=[1] * n + [0.9])
     eixos = [fig.add_subplot(grade[i, 0]) for i in range(n + 1)]   # um por canal + o dos SQI
     for ax in eixos[1:]:
         ax.sharex(eixos[0])
@@ -346,57 +451,10 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
     for k in range(1, n):                            # linha branca entre os canais
         ax_sqi.axhline(k * len(CRITERIOS_SQI) - 0.5, color="white", linewidth=2)
     ax_sqi.set_title(f"Índices de qualidade em janelas de {dur:.0f} s "
-                       "(verde: dentro do critério, vermelho: fora)", loc="left", fontsize=10)
+                     "(verde: dentro do critério, vermelho: fora)", loc="left", fontsize=10)
     ax_sqi.set_xlabel("Tempo (s)")
     ax_sqi.set_xlim(t[0], t[-1])                   # a última janela incompleta fica sem cor
-
-    # Quadro com os testes: uma linha por teste, uma coluna por canal
-    def fmt(v, casas=2):
-        return f"{v:.{casas}f}".replace(".", ",")
-    linhas = [
-        ("Valores inválidos (NaN)", [str(res[n]["invalidos"]) for n in nomes]),
-        ("Amostras saturadas", [str(res[n]["n_saturadas"]) for n in nomes]),
-        ("Trechos parados (≥ 20 ms)", [str(len(res[n]["parados"])) for n in nomes]),
-        ("Blocos com salto brusco", [str(len(res[n]["blocos_salto"])) for n in nomes]),
-        ("Resolução (passo)", [fmt(res[n]["resolucao"], 3) for n in nomes]),
-        ("Linha de base: faixa", [fmt(res[n]["faixa_base"]) for n in nomes]),
-    ]
-    # SQI: mediana das janelas e quantas janelas estão dentro do critério
-    for k, (texto, ok) in CRITERIOS_SQI.items():
-        linhas.append((f"{k} ({texto})", [
-            f"{fmt(np.nanmedian(sqi[n][k]), 2)} | {int(np.sum(ok(sqi[n][k])))}/{len(sqi[n][k])}"
-            for n in nomes]))
-    alerta = {"Valores inválidos (NaN)", "Amostras saturadas", "Trechos parados (≥ 20 ms)",
-              "Blocos com salto brusco"}
-    ax_t = fig.add_subplot(grade[:, 1])
-    ax_t.axis("off")
-    tabela = ax_t.table(cellText=[[nome_t] + vals for nome_t, vals in linhas],
-                        colLabels=["Teste"] + nomes, loc="upper center", cellLoc="center",
-                        colWidths=[0.40] + [0.60 / n] * n)
-    tabela.auto_set_font_size(False)
-    tabela.set_fontsize(9)
-    tabela.scale(1, 1.8)
-    for (lin, col), cel in tabela.get_celld().items():
-        if lin == 0:
-            cel.set_facecolor("#dddddd")
-        elif col == 0:
-            cel.set_text_props(ha="left")
-        elif linhas[lin - 1][0] in alerta and cel.get_text().get_text() != "0":
-            cel.set_facecolor("#f4b6b6")              # destaca o que encontrou problema
-        elif "|" in cel.get_text().get_text():
-            bons, total = cel.get_text().get_text().split("|")[1].split("/")
-            if int(bons) < int(total):
-                cel.set_facecolor("#f4b6b6")          # algum SQI fora do critério
-    a = qualidade["amostragem"]
-    texto = "Amostragem (coluna de tempo):\n" + "\n".join(
-        f"   {c} passos de {fmt(p * 1000, 1)} ms" for p, c in zip(a["passos"], a["contagens"]))
-    texto += (f"\n   fs pela coluna = {fmt(a['fs_coluna'], 2)} Hz (nominal {fs} Hz)"
-              f"\n   duração: {fmt(a['duracao_coluna'], 3)} s pela coluna, "
-              f"{fmt(a['duracao_indice'], 3)} s pelo índice")
-    txt = ax_t.text(0.0, 0.42, texto, transform=ax_t.transAxes, fontsize=9, va="top", family="monospace")
-    ax_t.set_title("Verificações no tempo", fontsize=11)
     plt.tight_layout()
-    _texto_abaixo_da_tabela(fig, ax_t, tabela, txt)
     if arquivo is not None:
         fig.savefig(arquivo, dpi=150)
     return fig
@@ -404,12 +462,12 @@ def plotar_qualidade(t, canais, qualidade, sqi, fs, arquivo, mascara=None):
 
 def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=0.5,
                     titulo="Espectro de amplitude do sinal carregado"):
-    """Salva o espectro de cada canal com as verificações em frequência.
+    """Salva o espectro de cada canal (o quadro dos testes é ``quadro_frequencia``).
 
     Colunas: espectro inteiro (0 a fs/2, log), zoom de 0 a 6 Hz (linear: linha de base
-    e harmônicos do batimento) e zoom de 40 a 70 Hz (log: rede elétrica). À direita,
-    um quadro com os testes. Marcas: faixa acima de 100 Hz, borda da faixa do
-    equipamento, faixa abaixo de 0,5 Hz e frequências da rede.
+    e harmônicos do batimento) e zoom de 40 a 70 Hz (log: rede elétrica). Marcas: faixa
+    acima de 100 Hz, borda da faixa do equipamento, faixa abaixo de 0,5 Hz e
+    frequências da rede.
 
     Args:
         canais: Dicionário {"X", "Y", "Z"}.
@@ -423,8 +481,8 @@ def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=
     nomes = list(canais)
     n = len(nomes)
     res = qualidade["canais"]
-    fig = plt.figure(figsize=(21, max(10 * n / 3, 9)))      # altura mínima: cabe a tabela
-    grade = fig.add_gridspec(n, 4, width_ratios=[1.5, 1.1, 1.1, 1.25])
+    fig = plt.figure(figsize=(17, max(10 * n / 3, 4.5)))
+    grade = fig.add_gridspec(n, 3, width_ratios=[1.5, 1.1, 1.1])
     zooms = [(0, fs / 2, "log"), (0, 6, "linear"), (40, 70, "log")]
     for lin, nome in enumerate(nomes):
         f, amp = res[nome]["espectro"]
@@ -462,48 +520,8 @@ def plotar_espectro(canais, fs, qualidade, arquivo, f_rede=(50, 60), corte_base=
             if lin == len(nomes) - 1:
                 ax.set_xlabel("Frequência (Hz)")
 
-    def fmt(v, casas):
-        return "—" if v is None else f"{v:.{casas}f}".replace(".", ",")
-    linhas = [
-        ("Rede 50 Hz (dB acima)", [fmt(res[n]["rede_db"][50], 1) for n in nomes]),
-        ("Rede 60 Hz (dB acima)", [fmt(res[n]["rede_db"][60], 1) for n in nomes]),
-        ("Potência < 0,5 Hz (%)", [fmt(res[n]["potencia_abaixo_base"], 1) for n in nomes]),
-        ("Potência > 100 Hz (%)", [fmt(res[n]["potencia_acima_100"], 3) for n in nomes]),
-        ("Queda de 10 dB (Hz)", [fmt(res[n]["borda_faixa"], 0) for n in nomes]),
-        ("Picos da rede (≥ 15 dB)", [str(len(res[n]["picos_rede"])) for n in nomes]),
-        ("Outros picos (≥ 15 dB)", [str(len(res[n]["picos_outros"])) for n in nomes]),
-        ("Espaçamento dos outros (Hz)", [fmt(res[n]["espacamento_outros"], 2) for n in nomes]),
-    ]
-    ax_t = fig.add_subplot(grade[:, 3])
-    ax_t.axis("off")
-    tabela = ax_t.table(cellText=[[t_] + v for t_, v in linhas], colLabels=["Teste"] + nomes,
-                        loc="upper center", cellLoc="center", colWidths=[0.52] + [0.48 / n] * n)
-    tabela.auto_set_font_size(False)
-    tabela.set_fontsize(9)
-    tabela.scale(1, 1.8)
-    for (lin, col), cel in tabela.get_celld().items():
-        if lin == 0:
-            cel.set_facecolor("#dddddd")
-        elif col == 0:
-            cel.set_text_props(ha="left")
-        elif lin <= 2 and float(cel.get_text().get_text().replace(",", ".")) > 3:
-            cel.set_facecolor("#f4b6b6")              # pico de rede: mais de 3 dB acima dos vizinhos
-        elif linhas[lin - 1][0].startswith("Outros picos") and cel.get_text().get_text() != "0":
-            cel.set_facecolor("#f4b6b6")              # pico estreito que não é da rede
-    txt = ax_t.text(0.0, 0.52,
-              "Rede: pico a ±0,5 Hz da frequência, comparado com o\n"
-              "mesmo cálculo 1 a 5 Hz ao lado (dB acima).\n\n"
-              "Queda de 10 dB: onde o espectro suavizado cai 10 dB\n"
-              "abaixo do nível de 55 a 70 Hz (filtro do aparelho?).\n\n"
-              "Picos estreitos: acima de 10 Hz, 15 dB ou mais acima\n"
-              "do nível local (mediana de 4 Hz). Rede = até 0,5 Hz\n"
-              "de um múltiplo de 50 Hz. Espaçamento regular entre os\n"
-              "outros = harmônicos de uma interferência periódica.",
-              transform=ax_t.transAxes, fontsize=8.5, va="top")
-    ax_t.set_title("Verificações em frequência", fontsize=11)
     fig.suptitle(titulo)
     plt.tight_layout()
-    _texto_abaixo_da_tabela(fig, ax_t, tabela, txt)
     if arquivo is not None:
         fig.savefig(arquivo, dpi=150)
     return fig

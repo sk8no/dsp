@@ -1,10 +1,16 @@
 """Interface gráfica da análise de ECG (PySide6 + figuras do matplotlib).
 
-Layout (o mesmo do protótipo):
-- cabeçalho: arquivo de trabalho, fs, duração, canais, descrição; Abrir, Rodar tudo, Salvar;
+Layout:
+- cabeçalho: arquivo de trabalho (nome, fs, duração, canais) e a descrição;
 - barra lateral: os 11 passos de ``analise.py``, com ✓ feito, ! com alerta, ○ pendente;
-- centro: as figuras do passo, em abas, com a barra de zoom e arrastar do matplotlib;
-- direita: os parâmetros do passo, o botão de rodar, os alertas e o registro do passo.
+- abas do passo:
+    "Parâmetros" (sempre a primeira): à esquerda os campos, o botão Executar, os alertas e
+        os métodos fixos do passo; à direita o resultado (registro formatado e os quadros
+        de verificação). No passo 1 ficam "Abrir registro…" e "Rodar tudo"; no 11, o que
+        vai ser salvo e "Salvar resultados";
+    uma aba por figura: a rodinha do mouse amplia a figura inteira; embaixo, a barra do
+        matplotlib com "Abrir em janela" (cópia congelada, para comparar parâmetros).
+O cabeçalho mostra o nome do arquivo e, depois que o passo roda, os parâmetros dele.
 
 Toda a análise está em ``analise.py``; aqui só se mostra e se chama. Rodar:
     python interface.py              (abre o ECG_XYZ.txt desta pasta, se existir)
@@ -12,6 +18,9 @@ Toda a análise está em ``analise.py``; aqui só se mostra e se chama. Rodar:
 Precisa de: pip install pyside6
 """
 
+import html
+import pickle
+import re
 import sys
 from dataclasses import fields
 from pathlib import Path
@@ -21,17 +30,21 @@ import matplotlib
 matplotlib.use("Agg")   # as figuras vão para dentro das abas; o pyplot não abre janelas
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT  # noqa: E402
-from PySide6.QtCore import QRect, QSize, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap  # noqa: E402
+from PySide6.QtCore import QEvent, QRect, QSize, Qt  # noqa: E402
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
-    QApplication, QCheckBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
-    QComboBox, QScrollArea, QSplitter, QTabWidget, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
+    QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
+    QTabWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from analise import CHAVES, PASSO_DO_PARAMETRO, PASSOS, Analise, Parametros  # noqa: E402
+from analise import CHAVES, METODOS, PASSO_DO_PARAMETRO, PASSOS, Analise, Parametros  # noqa: E402
 
 AZUL, ESCURO, CINZA = "#1d4ed8", "#1f2933", "#52606d"
+ESTILO_PRINCIPAL = (f"QPushButton{{background:{AZUL};color:white;border:0;border-radius:6px;"
+                    "padding:0 16px;font-size:14px;font-weight:600}")
+ESTILO_SECUNDARIO = "QPushButton{background:white;border:1px solid #c3cad4;border-radius:6px;padding:0 14px}"
 
 # Nome de cada parâmetro na tela
 ROTULOS = {
@@ -46,6 +59,18 @@ ROTULOS = {
 }
 OPCOES_REDE = [("Automática", "auto"), ("50 Hz", 50), ("60 Hz", 60), ("Sem filtro", None)]
 CANAIS_POSSIVEIS = ["X", "Y", "Z"]
+
+
+def rotulo_passo(chave):
+    return dict(PASSOS)[chave].split(maxsplit=1)[1]
+
+
+def texto_valor(valor):
+    if isinstance(valor, (list, tuple)):
+        return ", ".join(texto_valor(v) for v in valor)
+    if isinstance(valor, float):
+        return f"{valor:g}".replace(".", ",")
+    return "sem filtro" if valor is None else str(valor)
 
 
 def icone_estado(estado):
@@ -71,26 +96,132 @@ def icone_estado(estado):
     return QIcon(pix)
 
 
-class FiguraAjustada(QWidget):
-    """Mostra uma figura do matplotlib inteira, escalada para caber, sem mudar o layout.
+_DECIMAL = re.compile(r"\d[.,]\d")
+
+
+def registro_html(linhas):
+    """Transforma o registro (texto do terminal) em HTML legível.
+
+    Blocos separados por linha em branco; em cada bloco:
+    - a primeira linha vira título (negrito);
+    - linhas seguidas com o mesmo número de "|" viram tabela (a primeira é o cabeçalho
+      se não tiver número decimal, ex.: "canal | QT | Bazett");
+    - linhas seguidas alinhadas por espaços (tabelas do pandas) ficam em fonte de largura fixa;
+    - o resto vira parágrafo, recuado se a linha começava com espaços.
+    """
+    blocos, atual = [], []
+    for linha in "\n".join(linhas).split("\n"):
+        if linha.strip():
+            atual.append(linha)
+        elif atual:
+            blocos.append(atual)
+            atual = []
+    if atual:
+        blocos.append(atual)
+
+    def eh_pandas(lin):
+        return "|" not in lin and len(re.findall(r"\S\s{2,}\S", lin.strip())) >= 2
+
+    partes = []
+    for bloco in blocos:
+        # a primeira linha é título, a não ser que já seja o cabeçalho de uma tabela com "|"
+        comeca_tabela = bloco[0].count("|") >= 2 and len(bloco) > 1 and bloco[1].count("|") == bloco[0].count("|")
+        i = 0 if comeca_tabela else 1
+        if not comeca_tabela:
+            partes.append(f"<p class='tit'>{html.escape(bloco[0].strip())}</p>")
+        while i < len(bloco):
+            lin = bloco[i]
+            n_barras = lin.count("|")
+            if n_barras >= 2:                                  # tabela com "|"
+                j = i
+                while j < len(bloco) and bloco[j].count("|") == n_barras:
+                    j += 1
+                linhas_t = [[c.strip() for c in b.split("|")] for b in bloco[i:j]]
+                cab = not _DECIMAL.search(bloco[i])
+                corpo = "".join(
+                    "<tr>" + "".join(f"<{'th' if cab and k == 0 else 'td'}>{html.escape(c)}"
+                                     f"</{'th' if cab and k == 0 else 'td'}>" for c in cel) + "</tr>"
+                    for k, cel in enumerate(linhas_t))
+                partes.append(f"<table cellspacing='0'>{corpo}</table>")
+                i = j
+            elif eh_pandas(lin):                               # tabela alinhada por espaços
+                j = i
+                while j < len(bloco) and (eh_pandas(bloco[j]) or bloco[j].startswith(" ")) and "|" not in bloco[j]:
+                    j += 1
+                partes.append("<pre>" + html.escape("\n".join(bloco[i:j])) + "</pre>")
+                i = j
+            else:
+                recuo = " class='rec'" if lin.startswith(" ") else ""
+                partes.append(f"<p{recuo}>{html.escape(lin.strip())}</p>")
+                i += 1
+    estilo = (f"<style>body{{font-family:'Segoe UI',Inter,sans-serif;font-size:13px;color:{ESCURO}}}"
+              "p{margin:2px 0} p.tit{font-weight:600;font-size:14px;margin-top:12px}"
+              "p.rec{margin-left:16px;color:#323f4b}"
+              "table{margin:4px 0 4px 16px;border-collapse:collapse}"
+              "th,td{border:1px solid #d5dae1;padding:3px 10px;text-align:center}"
+              "th{background:#eef1f5;font-weight:600}"
+              "pre{font-family:Consolas,'Courier New',monospace;font-size:12px;margin:4px 0 4px 16px}</style>")
+    return estilo + "".join(partes)
+
+
+def quadro_html(q):
+    """Um quadro de verificações (item A) como tabela HTML, com as células de problema em vermelho."""
+    cab = "".join(f"<th>{html.escape(c)}</th>" for c in q["colunas"])
+    corpo = ""
+    for linha, destaque in zip(q["linhas"], q["destaque"]):
+        celulas = "".join(
+            f"<td style='{'background:#f4b6b6;' if d else ''}{'text-align:left' if j == 0 else ''}'>"
+            f"{html.escape(v)}</td>" for j, (v, d) in enumerate(zip(linha, destaque)))
+        corpo += f"<tr>{celulas}</tr>"
+    nota = html.escape(q["nota"])
+    return (f"<p class='tit'>{html.escape(q['titulo'])}</p><table cellspacing='0'><tr>{cab}</tr>{corpo}</table>"
+            f"<pre style='color:{CINZA}'>{nota}</pre>")
+
+
+def caixa_registro(linhas, quadros=()):
+    """Resultado do passo: registro formatado (sem cara de terminal) e os quadros de verificação."""
+    reg = QTextBrowser()
+    reg.setHtml(registro_html(linhas) + "".join(quadro_html(q) for _, q in quadros))
+    reg.setStyleSheet("QTextBrowser{background:white;border:1px solid #d5dae1;border-radius:6px;padding:8px}")
+    return reg
+
+
+def legenda(texto):
+    rot = QLabel(texto.upper())
+    rot.setStyleSheet(f"color:{CINZA};font-size:11px;letter-spacing:1px")
+    return rot
+
+
+class FiguraAjustada(QScrollArea):
+    """Mostra uma figura do matplotlib inteira, escalada para caber; a rodinha amplia.
 
     O normal do matplotlib numa janela é mudar o TAMANHO da figura (em polegadas) junto com
     a janela, o que embola títulos e tabelas pensados para o tamanho original. Aqui o tamanho
     em polegadas fica fixo e muda a resolução (dpi): a figura encolhe ou cresce por inteiro,
-    como uma imagem, mantendo a proporção. Zoom e arrastar continuam funcionando.
+    como uma imagem, mantendo a proporção.
+    Rodinha do mouse: amplia ou reduz a figura inteira em volta do cursor (de 1× = cabe na
+    tela até 8×); ampliada, as barras de rolagem andam por ela. As ferramentas do matplotlib
+    (zoom num retângulo, arrastar os eixos) continuam funcionando.
     """
 
     def __init__(self, fig):
         super().__init__()
         self.fig = fig
         self.polegadas = fig.get_size_inches().copy()
+        self.zoom = 1.0
+        self.setFrameShape(QFrame.NoFrame)
+        self.setAlignment(Qt.AlignCenter)
+        self.folha = QWidget()
         self.canvas = FigureCanvasQTAgg(fig)
-        self.canvas.setParent(self)
+        self.canvas.setParent(self.folha)
+        self.canvas.installEventFilter(self)            # a rodinha fica com a interface, não com o matplotlib
+        self.canvas.setToolTip("Rodinha do mouse: ampliar ou reduzir a figura")
+        self.setWidget(self.folha)
 
-    def resizeEvent(self, evento):
-        w, h = evento.size().width(), evento.size().height()
+    def _aplicar(self):
+        vw, vh = self.viewport().width(), self.viewport().height()
         larg, alt = self.polegadas
-        escala = min(w / larg, h / alt)                 # pixels por polegada que cabem
+        escala = min(vw / larg, vh / alt) * self.zoom   # pixels por polegada
         rw, rh = int(larg * escala), int(alt * escala)
         if rw < 10 or rh < 10:
             return
@@ -98,20 +229,50 @@ class FiguraAjustada(QWidget):
         if hasattr(self.fig, "_original_dpi"):          # o matplotlib refaz o dpi a partir deste valor
             self.fig._original_dpi = escala
         self.fig.set_dpi(escala * razao)
-        self.canvas.setGeometry((w - rw) // 2, (h - rh) // 2, rw, rh)
+        self.folha.resize(rw, rh)
+        self.canvas.setGeometry(0, 0, rw, rh)
         self.canvas.draw_idle()
+
+    def resizeEvent(self, evento):
+        super().resizeEvent(evento)
+        self._aplicar()
+
+    def eventFilter(self, obj, evento):
+        if obj is self.canvas and evento.type() == QEvent.Wheel:
+            passos = evento.angleDelta().y() / 120
+            novo = min(max(self.zoom * 1.2 ** passos, 1.0), 8.0)
+            if novo != self.zoom:
+                p = evento.position()                        # ponto sob o cursor, na figura
+                fx, fy = p.x() / max(self.folha.width(), 1), p.y() / max(self.folha.height(), 1)
+                no_vp = self.canvas.mapTo(self.viewport(), p.toPoint())   # onde o cursor está na tela
+                self.zoom = novo
+                self._aplicar()
+                # mantém o mesmo ponto da figura debaixo do cursor
+                self.horizontalScrollBar().setValue(int(fx * self.folha.width() - no_vp.x()))
+                self.verticalScrollBar().setValue(int(fy * self.folha.height() - no_vp.y()))
+            return True
+        return super().eventFilter(obj, evento)
 
 
 class PainelFigura(QWidget):
-    """Uma aba: barra de ferramentas do matplotlib + figura ajustada."""
+    """Uma figura com a barra do matplotlib embaixo; no começo da barra, Abrir em janela."""
 
-    def __init__(self, fig):
+    def __init__(self, fig, janela=None, titulo=""):
         super().__init__()
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
         self.figura = FiguraAjustada(fig)
-        lay.addWidget(NavigationToolbar2QT(self.figura.canvas, self))
         lay.addWidget(self.figura, 1)
+        barra = NavigationToolbar2QT(self.figura.canvas, self)
+        if janela is not None:                    # só na janela principal (não nas cópias)
+            primeira = barra.actions()[0] if barra.actions() else None
+            destacar = QAction("⧉ Abrir em janela", barra)
+            destacar.setToolTip("Abre uma cópia congelada desta figura numa janela separada")
+            destacar.triggered.connect(lambda: janela.abrir_em_janela(fig, titulo))
+            barra.insertAction(primeira, destacar)
+            barra.insertSeparator(primeira)
+        lay.addWidget(barra)
 
 
 class Janela(QMainWindow):
@@ -121,18 +282,20 @@ class Janela(QMainWindow):
         self.analise = None
         self.passo = "carregar"
         self.editores = {}
+        self.janelas_soltas = []                  # cópias abertas em janela separada
+        self.pasta_saida = Path(__file__).parent
 
         central = QWidget()
         self.setCentralWidget(central)
         raiz = QVBoxLayout(central)
         raiz.setContentsMargins(0, 0, 0, 0)
         raiz.setSpacing(0)
-        raiz.addWidget(self._montar_cabecalho())
+        self.cabecalho = self._montar_cabecalho()
+        raiz.addWidget(self.cabecalho)
 
         corpo = QHBoxLayout()
         corpo.setSpacing(0)
         raiz.addLayout(corpo, 1)
-
         self.menu = QListWidget()
         self.menu.setFixedWidth(240)
         self.menu.setIconSize(QSize(22, 22))
@@ -147,15 +310,9 @@ class Janela(QMainWindow):
             self.menu.addItem(item)
         self.menu.currentRowChanged.connect(lambda i: self.escolher_passo(CHAVES[i]))
         corpo.addWidget(self.menu)
-
-        divisor = QSplitter(Qt.Horizontal)       # o usuário pode arrastar a divisa centro | direita
-        corpo.addWidget(divisor, 1)
         self.abas = QTabWidget()
         self.abas.setDocumentMode(True)
-        divisor.addWidget(self.abas)
-        divisor.addWidget(self._montar_painel_direito())
-        divisor.setStretchFactor(0, 1)
-        divisor.setSizes([1000, 340])
+        corpo.addWidget(self.abas, 1)
 
         self.statusBar().showMessage("Pronto")
         arquivo = arquivo or (Path(__file__).parent / "ECG_XYZ.txt")
@@ -163,7 +320,7 @@ class Janela(QMainWindow):
             self.abrir(arquivo)
         self.menu.setCurrentRow(0)
 
-    # ------------------------------------------------------------------ montagem
+    # ------------------------------------------------------------------ cabeçalho
     def _montar_cabecalho(self):
         cab = QFrame()
         cab.setStyleSheet("QFrame{background:white;border-bottom:1px solid #d5dae1}")
@@ -175,73 +332,51 @@ class Janela(QMainWindow):
         caixa = QFrame()
         caixa.setStyleSheet("QFrame{background:#f1f4f8;border:0;border-radius:6px}")
         lay_caixa = QHBoxLayout(caixa)
-        lay_caixa.setContentsMargins(12, 4, 12, 4)
+        lay_caixa.setContentsMargins(12, 6, 12, 6)
         self.rotulo_arquivo = QLabel("(nenhum arquivo)")
         self.rotulo_arquivo.setStyleSheet("font-weight:600;font-size:14px")
-        self.rotulo_info = QLabel("")
+        self.rotulo_info = QLabel("")            # parâmetros do passo mostrado, depois que ele roda
         self.rotulo_info.setStyleSheet(f"color:{CINZA};font-size:12px")
-        self.rotulo_descricao = QLabel("")
-        self.rotulo_descricao.setStyleSheet(f"color:{CINZA};font-size:12px;font-style:italic")
-        for w in (self.rotulo_arquivo, self.rotulo_info, self.rotulo_descricao):
+        for w in (self.rotulo_arquivo, self.rotulo_info):
             lay_caixa.addWidget(w)
         lay_caixa.addStretch(1)
         lay.addWidget(caixa, 1)
-        for texto, acao, principal in [("Abrir registro…", self.escolher_arquivo, False),
-                                       ("Rodar tudo", lambda: self.rodar_ate("resultados"), False),
-                                       ("Salvar resultados", self.salvar, True)]:
-            b = QPushButton(texto)
-            b.setMinimumHeight(32)
-            b.setStyleSheet(f"QPushButton{{background:{AZUL};color:white;border:0;border-radius:6px;"
-                            "padding:0 14px;font-weight:600}" if principal else
-                            "QPushButton{background:white;border:1px solid #c3cad4;border-radius:6px;padding:0 14px}")
-            b.clicked.connect(acao)
-            lay.addWidget(b)
         return cab
 
-    def _montar_painel_direito(self):
-        # Rolável: em telas baixas, o painel rola em vez de cortar
-        rolagem = QScrollArea()
-        rolagem.setWidgetResizable(True)
-        rolagem.setMinimumWidth(300)
-        painel = QWidget()
-        rolagem.setWidget(painel)
-        lay = QVBoxLayout(painel)
-        lay.setContentsMargins(14, 14, 14, 14)
-        lay.setSpacing(10)
-        legenda = QLabel("PARÂMETROS")
-        legenda.setStyleSheet(f"color:{CINZA};font-size:11px;letter-spacing:1px")
-        self.rotulo_passo = QLabel("")
-        self.rotulo_passo.setStyleSheet("font-size:16px;font-weight:600")
-        lay.addWidget(legenda)
-        lay.addWidget(self.rotulo_passo)
-        self.formulario = QFormLayout()
-        self.formulario.setRowWrapPolicy(QFormLayout.WrapAllRows)
-        lay.addLayout(self.formulario)
-        self.alerta = QLabel("")
-        self.alerta.setWordWrap(True)
-        self.alerta.setStyleSheet("background:#fff4e5;color:#7c3d00;border-radius:6px;padding:8px")
-        lay.addWidget(self.alerta)
-        self.botao_rodar = QPushButton("Rodar até aqui")
-        self.botao_rodar.setMinimumHeight(40)
-        self.botao_rodar.setStyleSheet(f"QPushButton{{background:{AZUL};color:white;border:0;border-radius:6px;"
-                                       "font-size:14px;font-weight:600}")
-        self.botao_rodar.clicked.connect(lambda: self.rodar_ate(self.passo, refazer=True))
-        lay.addWidget(self.botao_rodar)
-        nota = QLabel("Mudar um parâmetro marca este passo e os seguintes como pendentes.")
-        nota.setWordWrap(True)
-        nota.setStyleSheet(f"color:{CINZA};font-size:11px")
-        lay.addWidget(nota)
-        legenda_reg = QLabel("REGISTRO DO PASSO")
-        legenda_reg.setStyleSheet(f"color:{CINZA};font-size:11px;letter-spacing:1px;margin-top:6px")
-        lay.addWidget(legenda_reg)
-        self.registro = QPlainTextEdit()
-        self.registro.setReadOnly(True)
-        self.registro.setLineWrapMode(QPlainTextEdit.WidgetWidth)   # painel estreito: quebra as linhas
-        self.registro.setMinimumHeight(160)
-        self.registro.setStyleSheet(f"background:{ESCURO};color:#d9e2ec;border-radius:6px;"
-                                    "font-family:Consolas,'Courier New',monospace;font-size:11px")
-        lay.addWidget(self.registro, 1)
-        return rolagem
+    def _atualizar_cabecalho(self):
+        a = self.analise
+        if a is None:
+            return
+        self.rotulo_arquivo.setText(a.arquivo.name)
+        self.rotulo_arquivo.setToolTip(str(a.arquivo.resolve()))
+        info = ""
+        if self.passo in a.feitos:
+            if self.passo == "carregar":
+                info = f"{a.r['fs']:.0f} Hz · {len(a.r['t']) / a.r['fs']:.0f} s · "
+            info += "  ·  ".join(self._parametros_texto(self.passo))
+        self.rotulo_info.setText(info)
+        self.setWindowTitle(f"Análise de ECG – {a.arquivo.name}")
+
+    # ------------------------------------------------------------------ janelas soltas
+    def _parametros_texto(self, passo):
+        """'Nome = valor' de cada parâmetro do passo (cabeçalho e título das janelas soltas)."""
+        return [f"{ROTULOS[n]} = {texto_valor(getattr(self.analise.p, n))}"
+                for n in (c.name for c in fields(Parametros)) if PASSO_DO_PARAMETRO.get(n) == passo]
+
+    def abrir_em_janela(self, fig, titulo):
+        """Cópia congelada da figura numa janela própria: rodar o passo de novo não a muda."""
+        copia = pickle.loads(pickle.dumps(fig))
+        params = self._parametros_texto(self.passo)
+        solta = QWidget()
+        solta.setAttribute(Qt.WA_DeleteOnClose)
+        solta.setWindowTitle(" – ".join([rotulo_passo(self.passo), titulo] + (["; ".join(params)] if params else [])))
+        lay = QVBoxLayout(solta)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(PainelFigura(copia))
+        solta.resize(1100, 700)
+        solta.show()
+        self.janelas_soltas.append(solta)
+        solta.destroyed.connect(lambda *_: self.janelas_soltas.remove(solta) if solta in self.janelas_soltas else None)
 
     # ------------------------------------------------------------------ arquivo
     def escolher_arquivo(self):
@@ -255,22 +390,26 @@ class Janela(QMainWindow):
             self.analise.invalidar_a_partir("carregar")
         self.analise = Analise.abrir(caminho)       # recupera a sessão, se houver
         self.analise.eco = False                    # o registro vai para a tela, não para o terminal
+        self.pasta_saida = self.analise.arquivo.parent
+        self.editores = {}
         self.rodar_ate("carregar")
 
     def salvar(self):
         if self.analise is None:
             return
-        pasta = self.analise.arquivo.parent
-        self._ocupado(True, "Salvando figuras e tabelas…")
+        self._ocupado(True, "Salvando figuras, quadros e tabelas…")
         try:
-            self.analise.salvar(pasta)
+            self.analise.salvar(self.pasta_saida)
         finally:
             self._ocupado(False)
-        self.statusBar().showMessage(f"Resultados salvos em {pasta} (e a sessão)", 8000)
+        self.statusBar().showMessage(f"Resultados salvos em {self.pasta_saida} (e a sessão)", 8000)
+        QMessageBox.information(self, "Resultados salvos", f"Salvos em:\n{self.pasta_saida}")
 
     def closeEvent(self, evento):
         if self.analise is not None:
             self.analise.salvar_sessao()            # descrição, parâmetros e decisões voltam na próxima vez
+        for solta in list(self.janelas_soltas):
+            solta.close()
         super().closeEvent(evento)
 
     # ------------------------------------------------------------------ rodar
@@ -285,15 +424,12 @@ class Janela(QMainWindow):
 
     def rodar_ate(self, passo, refazer=False):
         """Aplica os parâmetros editados e roda os passos que faltam até ``passo``."""
-        if self.analise is None:
-            return
-        if not self._aplicar_parametros():
+        if self.analise is None or not self._aplicar_parametros():
             return
         if refazer and passo in self.analise.feitos:
             self.analise.invalidar_a_partir(passo)
-        alvo = CHAVES.index(passo)
         try:
-            for chave, rotulo in PASSOS[:alvo + 1]:
+            for chave, rotulo in PASSOS[:CHAVES.index(passo) + 1]:
                 if chave in self.analise.feitos:
                     continue
                 self._ocupado(True, f"Rodando: {rotulo.strip()}…")
@@ -305,9 +441,9 @@ class Janela(QMainWindow):
                 QApplication.processEvents()
         except Exception as erro:          # mostra o erro e para ali
             QMessageBox.warning(self, "Erro ao rodar", f"{type(erro).__name__}: {erro}")
-        self._atualizar_cabecalho()
         self._atualizar_menu()
-        self.escolher_passo(self.passo)
+        self.editores = {}                 # já aplicados; a tela é remontada abaixo
+        self.escolher_passo(self.passo, aba_parametros=True)   # fica na aba com o registro do que rodou
 
     # ------------------------------------------------------------------ parâmetros
     def _aplicar_parametros(self):
@@ -325,7 +461,10 @@ class Janela(QMainWindow):
                 elif tipo == "rede":
                     valor = editor.currentData()
                 elif tipo == "tupla":
-                    valor = tuple(float(v) for v in editor.text().replace(";", ",").split(","))
+                    valor = tuple(float(v.replace(",", ".")) for v in editor.text().split(";" if ";" in editor.text()
+                                                                                       else None) if v)
+                    if len(valor) != 2:
+                        raise ValueError("use dois números separados por ';' (ex.: 180; 190)")
                 elif tipo == "int":
                     valor = int(editor.text())
                 else:
@@ -339,12 +478,11 @@ class Janela(QMainWindow):
             self.analise.alterar(**novos)
         return True
 
-    def _montar_parametros(self):
-        while self.formulario.rowCount():
-            self.formulario.removeRow(0)
+    def _formulario(self):
+        """Campos dos parâmetros do passo atual (genéricos, pelo tipo de cada um)."""
+        form = QFormLayout()
+        form.setRowWrapPolicy(QFormLayout.WrapAllRows)
         self.editores = {}
-        if self.analise is None:
-            return
         p = self.analise.p
         for campo in fields(Parametros):
             nome = campo.name
@@ -362,105 +500,214 @@ class Janela(QMainWindow):
                     lay.addWidget(caixas[c])
                 lay.addStretch(1)
                 self.editores[nome] = ("canais", caixas)
-                self.formulario.addRow(ROTULOS[nome], linha)
+                form.addRow(ROTULOS[nome], linha)
             elif nome == "rede_frequencia":
                 combo = QComboBox()
                 for texto, v in OPCOES_REDE:
                     combo.addItem(texto, v)
-                combo.setCurrentIndex([v for _, v in OPCOES_REDE].index(valor) if valor in [v for _, v in OPCOES_REDE] else 0)
+                valores = [v for _, v in OPCOES_REDE]
+                combo.setCurrentIndex(valores.index(valor) if valor in valores else 0)
                 self.editores[nome] = ("rede", combo)
-                self.formulario.addRow(ROTULOS[nome], combo)
+                form.addRow(ROTULOS[nome], combo)
             else:
                 tipo = "tupla" if isinstance(valor, tuple) else "int" if isinstance(valor, int) else "float"
-                texto = ", ".join(f"{v:g}" for v in valor) if tipo == "tupla" else f"{valor:g}"
+                texto = "; ".join(texto_valor(v) for v in valor) if tipo == "tupla" else texto_valor(valor)
                 editor = QLineEdit(texto)
+                editor.setMaximumWidth(260)
                 self.editores[nome] = (tipo, editor)
-                self.formulario.addRow(ROTULOS.get(nome, nome), editor)
+                form.addRow(ROTULOS.get(nome, nome), editor)
         if self.passo == "carregar":
             # Descrição livre da amostra: não muda nenhum cálculo, vai para a sessão e os resultados
             descricao = QPlainTextEdit(self.analise.descricao)
-            descricao.setFixedHeight(100)
+            descricao.setFixedHeight(110)
             descricao.textChanged.connect(lambda: self._mudar_descricao(descricao.toPlainText()))
-            self.formulario.addRow("Descrição da amostra", descricao)
-        if not self.editores and self.passo != "carregar":
-            self.formulario.addRow(QLabel("Este passo não tem parâmetros."))
+            form.addRow("Descrição da amostra", descricao)
+        return form
 
     def _mudar_descricao(self, texto):
         self.analise.descricao = texto
-        self._atualizar_cabecalho()
 
-    # ------------------------------------------------------------------ mostrar
-    def _atualizar_cabecalho(self):
+    # ------------------------------------------------------------------ abas do passo
+    def escolher_passo(self, chave, aba_parametros=False):
+        if self.editores and self._aplicar_parametros():    # não perde o que foi editado no passo anterior
+            self._atualizar_menu()
+        self.editores = {}       # os campos antigos vão ser apagados junto com as abas
+        self.passo = chave
+        while self.abas.count():                          # apaga as abas antigas (e seus canvas)
+            w = self.abas.widget(0)
+            self.abas.removeTab(0)
+            w.deleteLater()
         a = self.analise
         if a is None:
             return
-        self.rotulo_arquivo.setText(a.arquivo.name)
-        self.rotulo_arquivo.setToolTip(str(a.arquivo.resolve()))
-        if "t" in a.r:
-            dur = len(a.r["t"]) / a.r["fs"]
-            self.rotulo_info.setText(f"{a.r['fs']:.0f} Hz · {dur:.0f} s · canais {' '.join(a.p.canais)}")
-        primeira = a.descricao.strip().splitlines()[0] if a.descricao.strip() else ""
-        self.rotulo_descricao.setText(f'"{primeira}"' if primeira else "")
-        self.setWindowTitle(f"Análise de ECG – {a.arquivo.name}")
+        feito = chave in a.feitos
+        self._atualizar_cabecalho()
+        if chave == "resultados":
+            self.abas.addTab(self._aba_resultados(feito), "Parâmetros")
+        else:
+            self.abas.addTab(self._aba_parametros(feito), "Parâmetros")
+        primeira_figura = self.abas.count()
+        if feito:
+            for nome, fig in a.figuras[chave]:
+                titulo = Path(nome).stem.replace("_", " ")
+                self.abas.addTab(PainelFigura(fig, self, titulo), titulo)
+        mostrar_figura = feito and a.figuras[chave] and not aba_parametros
+        self.abas.setCurrentIndex(primeira_figura if mostrar_figura else 0)
+
+    def _aba_parametros(self, feito):
+        a = self.analise
+        aba = QWidget()
+        lay = QHBoxLayout(aba)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(24)
+        # coluna da esquerda: rola em telas baixas
+        rolagem = QScrollArea()
+        rolagem.setWidgetResizable(True)
+        rolagem.setFrameShape(QFrame.NoFrame)
+        rolagem.setMinimumWidth(360)
+        rolagem.setMaximumWidth(460)
+        coluna = QWidget()
+        rolagem.setWidget(coluna)
+        c = QVBoxLayout(coluna)
+        c.setSpacing(10)
+        titulo = QLabel(rotulo_passo(self.passo))
+        titulo.setStyleSheet("font-size:18px;font-weight:600")
+        c.addWidget(titulo)
+        if self.passo == "carregar":
+            botoes = QHBoxLayout()
+            for texto, acao in [("Abrir registro…", self.escolher_arquivo),
+                                ("Rodar tudo", lambda: self.rodar_ate("resultados"))]:
+                b = QPushButton(texto)
+                b.setMinimumHeight(34)
+                b.setStyleSheet(ESTILO_SECUNDARIO)
+                b.clicked.connect(acao)
+                botoes.addWidget(b)
+            c.addLayout(botoes)
+        c.addWidget(legenda("Parâmetros"))
+        form = self._formulario()
+        if not self.editores and self.passo != "carregar":
+            form.addRow(QLabel("Este passo não tem parâmetros."))
+        c.addLayout(form)
+        rodar = QPushButton("Executar")
+        rodar.setToolTip("Roda este passo (e os anteriores que faltarem) com os parâmetros acima")
+        rodar.setMinimumHeight(42)
+        rodar.setStyleSheet(ESTILO_PRINCIPAL)
+        rodar.clicked.connect(lambda: self.rodar_ate(self.passo, refazer=True))
+        c.addWidget(rodar)
+        if METODOS.get(self.passo):
+            c.addWidget(legenda("Métodos usados (fixos)"))
+            metodos = QLabel("".join(f"<p style='margin:0 0 6px 0'>• {html.escape(m)}</p>"
+                                     for m in METODOS[self.passo]))
+            metodos.setWordWrap(True)
+            metodos.setStyleSheet(f"color:{ESCURO};font-size:12px")
+            c.addWidget(metodos)
+        if feito and a.alertas[self.passo]:
+            alerta = QLabel("\n".join(a.alertas[self.passo]))
+            alerta.setWordWrap(True)
+            alerta.setStyleSheet("background:#fff4e5;color:#7c3d00;border-radius:6px;padding:8px")
+            c.addWidget(alerta)
+        c.addStretch(1)
+        lay.addWidget(rolagem)
+        # coluna da direita: o registro do passo (o que ele calculou)
+        direita = QVBoxLayout()
+        direita.addWidget(legenda("Resultado do passo"))
+        if feito:
+            direita.addWidget(caixa_registro(a.registro[self.passo], a.quadros[self.passo]), 1)
+        else:
+            aviso = QLabel("Este passo ainda não foi executado.")
+            aviso.setStyleSheet(f"color:{CINZA};font-size:13px")
+            direita.addWidget(aviso)
+            direita.addStretch(1)
+        lay.addLayout(direita, 1)
+        return aba
+
+    def _aba_resultados(self, feito):
+        """Passo 11: onde salvar, o que vai ser salvo (por passo) e os parâmetros da sessão."""
+        a = self.analise
+        aba = QWidget()
+        lay = QHBoxLayout(aba)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(24)
+        esquerda = QVBoxLayout()
+        titulo = QLabel("Resultados")
+        titulo.setStyleSheet("font-size:18px;font-weight:600")
+        esquerda.addWidget(titulo)
+        esquerda.addWidget(legenda("Pasta de saída"))
+        linha_pasta = QHBoxLayout()
+        campo_pasta = QLineEdit(str(self.pasta_saida))
+        campo_pasta.setReadOnly(True)
+        trocar = QPushButton("Escolher…")
+        trocar.setStyleSheet(ESTILO_SECUNDARIO)
+        trocar.setMinimumHeight(30)
+
+        def escolher_pasta():
+            pasta = QFileDialog.getExistingDirectory(self, "Pasta de saída", str(self.pasta_saida))
+            if pasta:
+                self.pasta_saida = Path(pasta)
+                campo_pasta.setText(pasta)
+        trocar.clicked.connect(escolher_pasta)
+        linha_pasta.addWidget(campo_pasta, 1)
+        linha_pasta.addWidget(trocar)
+        esquerda.addLayout(linha_pasta)
+        esquerda.addWidget(legenda("O que será salvo"))
+        arvore = QTreeWidget()
+        arvore.setHeaderLabels(["Passo / arquivo", "Situação"])
+        arvore.header().setSectionResizeMode(0, QHeaderView.Stretch)
+        for chave, rotulo in PASSOS:
+            no = QTreeWidgetItem([rotulo.strip(), "✓ rodado" if chave in a.feitos else "não rodado (não salva)"])
+            if chave not in a.feitos:
+                no.setForeground(1, QColor(CINZA))
+            for nome in a.arquivos_a_salvar(chave):
+                QTreeWidgetItem(no, [nome, ""])
+            arvore.addTopLevelItem(no)
+        sessao = QTreeWidgetItem([f"{a.arquivo.stem}.sessao.json (ao lado dos dados)",
+                                  "descrição, parâmetros e decisões manuais"])
+        arvore.addTopLevelItem(sessao)
+        arvore.expandAll()
+        esquerda.addWidget(arvore, 1)
+        salvar = QPushButton("Salvar resultados")
+        salvar.setMinimumHeight(42)
+        salvar.setStyleSheet(ESTILO_PRINCIPAL)
+        salvar.clicked.connect(self.salvar)
+        esquerda.addWidget(salvar)
+        lay.addLayout(esquerda, 3)
+
+        direita = QVBoxLayout()
+        direita.addWidget(legenda("Parâmetros salvos na sessão"))
+        nomes = [c.name for c in fields(Parametros)]
+        tabela = QTableWidget(len(nomes), 3)
+        tabela.setHorizontalHeaderLabels(["Parâmetro", "Valor", "Passo"])
+        tabela.verticalHeader().setVisible(False)
+        tabela.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        for i, nome in enumerate(nomes):
+            for j, texto in enumerate([ROTULOS.get(nome, nome), texto_valor(getattr(a.p, nome)),
+                                       rotulo_passo(PASSO_DO_PARAMETRO[nome])]):
+                tabela.setItem(i, j, QTableWidgetItem(texto))
+        tabela.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        tabela.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        tabela.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
+        direita.addWidget(tabela, 1)
+        direita.addWidget(legenda("Descrição"))
+        desc = QLabel(a.descricao or "(sem descrição: escreva no passo 1)")
+        desc.setWordWrap(True)
+        direita.addWidget(desc)
+        direita.addWidget(legenda("Decisões manuais de rejeição"))
+        decisoes = "\n".join(f"{t:.1f} s: {'aceitar' if v else 'rejeitar'}"
+                             for t, v in sorted(a.decisoes_manuais.items())) or "nenhuma"
+        direita.addWidget(QLabel(decisoes))
+        lay.addLayout(direita, 2)
+        return aba
 
     def _atualizar_menu(self):
         for i, chave in enumerate(CHAVES):
             estado = self.analise.estado(chave) if self.analise else "pendente"
             self.menu.item(i).setIcon(icone_estado(estado))
 
-    def escolher_passo(self, chave):
-        if self.editores and self._aplicar_parametros():    # não perde o que foi editado no passo anterior
-            self._atualizar_menu()
-        self.passo = chave
-        a = self.analise
-        self.rotulo_passo.setText(dict(PASSOS)[chave].split(maxsplit=1)[1])
-        self._montar_parametros()
-        # abas: apaga as antigas (os canvas antigos saem junto) e monta as do passo
-        while self.abas.count():
-            w = self.abas.widget(0)
-            self.abas.removeTab(0)
-            w.deleteLater()
-        feito = a is not None and chave in a.feitos
-        if feito and a.figuras[chave]:
-            for nome, fig in a.figuras[chave]:
-                self.abas.addTab(PainelFigura(fig), Path(nome).stem.replace("_", " "))
-        else:
-            self.abas.addTab(self._tela_pendente(feito), "Resumo" if feito else "Pendente")
-        self.botao_rodar.setText("Rodar de novo este passo" if feito else "Rodar até aqui")
-        alertas = a.alertas[chave] if feito else []
-        self.alerta.setText("\n".join(alertas))
-        self.alerta.setVisible(bool(alertas))
-        texto = "\n".join(a.registro[chave]).strip("\n") if feito else "(ainda não rodado)"
-        self.registro.setPlainText(texto)
-
-    def _tela_pendente(self, feito):
-        tela = QWidget()
-        lay = QVBoxLayout(tela)
-        lay.addStretch(1)
-        if feito:
-            msg = QLabel("Este passo não tem figuras. Veja o registro à direita.")
-        else:
-            msg = QLabel("Este passo ainda não foi rodado.\nConfira os parâmetros à direita. "
-                         "\"Rodar até aqui\" roda também os passos anteriores que faltarem.")
-        msg.setAlignment(Qt.AlignCenter)
-        msg.setStyleSheet(f"color:{CINZA};font-size:14px")
-        lay.addWidget(msg)
-        if not feito:
-            botao = QPushButton("Rodar até aqui")
-            botao.setMinimumHeight(42)
-            botao.setFixedWidth(200)
-            botao.setStyleSheet(f"QPushButton{{background:{AZUL};color:white;border:0;border-radius:6px;"
-                                "font-size:14px;font-weight:600}")
-            botao.clicked.connect(lambda: self.rodar_ate(self.passo))
-            lay.addWidget(botao, 0, Qt.AlignCenter)
-        lay.addStretch(1)
-        return tela
-
 
 def main():
     app = QApplication(sys.argv)
     janela = Janela(sys.argv[1] if len(sys.argv) > 1 else None)
-    janela.showMaximized()          # ocupa a tela que houver; os painéis se ajustam
+    janela.showMaximized()          # ocupa a tela que houver; as abas se ajustam
     sys.exit(app.exec())
 
 

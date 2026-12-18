@@ -50,6 +50,87 @@ PASSOS = [
 CHAVES = [chave for chave, _ in PASSOS]
 
 
+# Métodos fixos de cada passo (sem opção para o usuário), mostrados na aba Parâmetros.
+# Mantenha em dia com o código quando um método mudar.
+METODOS = {
+    "carregar": [
+        "Arquivo de texto do professor: 1 linha de cabeçalho; colunas tempo, referência (ignorada), X, Y, Z",
+        "fs pelo primeiro passo da coluna de tempo (1000 Hz); eixo de tempo montado pelo índice",
+    ],
+    "inspecao": [
+        "Saturação: trechos de ≥ 10 ms no valor máximo ou mínimo do canal",
+        "Trecho parado: ≥ 20 ms com o mesmo valor; salto brusco: bloco de 2 s cujo maior passo entre "
+        "amostras passa de 2× a mediana dos blocos",
+        "Linha de base: Butterworth passa-baixas de 0,5 Hz, ida e volta (só para ver; o sinal não muda)",
+        "Espectro: FFT do registro inteiro; rede: pico a ±0,5 Hz comparado com 1 a 5 Hz ao lado",
+        "Índices de qualidade em janelas de 10 s: kSQI (curtose), pSQI (5–15/5–40 Hz), "
+        "basSQI (< 0,5 Hz), bSQI (dois detectores de QRS, tolerância de 150 ms)",
+    ],
+    "rede": [
+        "Cancelador adaptativo LMS (Widrow, Módulo G) com referência gerada: cosseno e seno da rede",
+        "Frequência exata: pico do espectro a ±0,5 Hz da nominal",
+        "Não aprende de −100 a +150 ms em torno de cada QRS (só subtrai): não deforma o QRS",
+        "Aprende só com a parte rápida do sinal (sinal − média móvel de 1 período da rede)",
+        "Só a frequência fundamental (os harmônicos ficam: são pequenos e a média os cancela)",
+    ],
+    "interpolacao": [
+        "Interpolação polifásica: scipy.signal.resample_poly (zeros + passa-baixas FIR com janela de "
+        "Kaiser, padrão do SciPy)",
+        "Nível médio tirado antes e devolvido depois (o DC não gera imagens)",
+    ],
+    "deteccao": [
+        "Feita no sinal de 1000 Hz (já sem a rede)",
+        "Sinal de detecção: soma dos quadrados das derivadas (diferença central) de todos os canais",
+        "Suavização: média móvel de 40 ms (junta os picos do QRS num \"morro\" só)",
+        "Limiar: 30% da mediana dos máximos de blocos de 2 s; marca no topo de cada região acima dele",
+        "Período refratário de 250 ms",
+    ],
+    "batimentos": [
+        "Enquadramento e alinhamento (feitos aqui, usados na promediação): correlação no trecho do QRS "
+        "(−50 a +70 ms), deslocamento de até ±10 ms",
+        "Prematuro: RR anterior menor que (1 − fração) × a mediana de até 5 RR de cada lado",
+        "Tipo: forma diferente (correlação < limiar) + prematuro = ventricular; forma normal + prematuro = "
+        "supraventricular; forma diferente sem ser prematuro = artefato (fica na série NN)",
+        "Usa as marcas da detecção (1 ms): basta para comparar diferenças de 20%",
+    ],
+    "promediacao": [
+        "Rejeição: correlação do QRS, RMS da diferença para a mediana (sem a reta de cada batimento), "
+        "máscara de saturação e prematuridade; decisões manuais têm a palavra final",
+        "Promediado: média dos batimentos aceitos, alinhados a 4000 Hz",
+        "Ruído residual: média alternada (+/−) e segmento isoelétrico (−250 a −170 ms)",
+        "Vetor magnitude (só com X, Y e Z): passa-altas Butterworth de 4ª ordem, ida e volta, "
+        "cortes de 25, 40 e 80 Hz",
+        "Instantes precisos: marca alinhada (0,25 ms) em todo batimento cuja forma passou",
+    ],
+    "qrs_qt": [
+        "Início e fim do QRS: energia das derivadas no promediado (suavização de 5 ms), limiar de 1% do máximo",
+        "Fim da T: método da tangente (descida mais rápida da T suavizada com média móvel de 20 ms; "
+        "a tangente cruza a linha de base do segmento PR, −40 a −10 ms antes do início do QRS)",
+        "QT global: o maior entre os canais",
+        "QTc: Bazett, Fridericia, Framingham e Hodges",
+        "QT por batimento: o mesmo método em cada batimento aceito, com o RR anterior",
+    ],
+    "vfc_tempo": [
+        "RR com as marcas alinhadas (0,25 ms)",
+        "Filtro MA-3: média móvel causal de 3 RR, com o atraso de 1 batimento corrigido",
+        "Estatísticas no registro inteiro e por minuto",
+        "Seleção: RR dentro de M ± 2σ",
+    ],
+    "vfc_frequencia": [
+        "Reamostragem: spline cúbica nos instantes reais dos RR (sem deslocar fase onde há buracos)",
+        "Séries: original, selecionada (M ± 2σ) e NN (sem os intervalos das extrassístoles)",
+        "Periodograma: FFT do registro inteiro, sem janela",
+        "Welch: janela de Hann, 50% de sobreposição, média removida em cada pedaço",
+        "AR: Yule-Walker; AIC calculado para as ordens 8 a 64",
+        "Faixas: VLF 0–0,04 Hz, LF 0,04–0,15 Hz, HF 0,15–0,40 Hz",
+    ],
+    "resultados": [
+        "Figuras em PNG, quadros de verificação em PNG e CSV, tabelas em CSV",
+        "Sessão (.sessao.json ao lado dos dados): descrição, parâmetros e decisões manuais",
+    ],
+}
+
+
 @dataclass
 class Parametros:
     """Escolhas do usuário. Cada campo diz em que passo é usado pela primeira vez."""
@@ -83,6 +164,18 @@ PASSO_DO_PARAMETRO = {
 }
 
 
+def texto_tabela(df, casas):
+    """Tabela em texto com colunas separadas por " | ", alinhadas.
+
+    Fica legível no terminal (main.py) e a interface reconhece o " | " e desenha uma tabela.
+    """
+    def fmt(v):
+        return f"{v:.{casas}f}" if isinstance(v, (float, np.floating)) else str(v)
+    linhas = [list(map(str, df.columns))] + [[fmt(v) for v in linha] for linha in df.itertuples(index=False)]
+    larguras = [max(len(lin[j]) for lin in linhas) for j in range(len(df.columns))]
+    return "\n".join(" | ".join(c.rjust(w) for c, w in zip(lin, larguras)) for lin in linhas)
+
+
 def caminho_sessao(arquivo_dados):
     """Arquivo de sessão ao lado dos dados: ECG_XYZ.txt -> ECG_XYZ.sessao.json."""
     arquivo_dados = Path(arquivo_dados)
@@ -104,6 +197,7 @@ class Analise:
         self.r = {}                                            # resultados (variáveis)
         self.figuras = {k: [] for k in CHAVES}                 # passo -> [(arquivo, fig)]
         self.tabelas = {k: [] for k in CHAVES}                 # passo -> [(arquivo, DataFrame)]
+        self.quadros = {k: [] for k in CHAVES}                 # passo -> [(arquivo sem extensão, quadro)]
         self.registro = {k: [] for k in CHAVES}                # passo -> linhas de texto
         self.alertas = {k: [] for k in CHAVES}                 # passo -> avisos (⚠ no menu)
         self.feitos = []                                       # passos já rodados, em ordem
@@ -154,6 +248,7 @@ class Analise:
             for _, fig in self.figuras[c]:
                 plt.close(fig)
             self.figuras[c], self.tabelas[c], self.registro[c], self.alertas[c] = [], [], [], []
+            self.quadros[c] = []
             if c in self.feitos:
                 self.feitos.remove(c)
 
@@ -178,13 +273,24 @@ class Analise:
             return "pendente"
         return "alerta" if self.alertas[passo] else "feito"
 
+    def arquivos_a_salvar(self, passo):
+        """Nomes (relativos à pasta de saída) de tudo o que ``salvar`` grava para um passo."""
+        return ([nome for nome, _ in self.figuras[passo]] +
+                [f"{nome}.png" for nome, _ in self.quadros[passo]] +
+                [f"{nome}.csv" for nome, _ in self.quadros[passo]] +
+                [nome for nome, _ in self.tabelas[passo]])
+
     def salvar(self, pasta):
-        """Grava figuras (PNG) e tabelas (CSV) de todos os passos feitos, e a sessão."""
+        """Grava figuras (PNG), quadros (PNG e CSV) e tabelas (CSV) dos passos feitos, e a sessão."""
         pasta = Path(pasta)
         for c in self.feitos:
             for nome, fig in self.figuras[c]:
                 (pasta / nome).parent.mkdir(parents=True, exist_ok=True)
                 fig.savefig(pasta / nome, dpi=150)
+            for nome, quadro in self.quadros[c]:
+                (pasta / nome).parent.mkdir(parents=True, exist_ok=True)
+                plt.close(utils_a.plotar_quadro(quadro, pasta / f"{nome}.png"))
+                pd.DataFrame(quadro["linhas"], columns=quadro["colunas"]).to_csv(pasta / f"{nome}.csv", index=False)
             for nome, df in self.tabelas[c]:
                 (pasta / nome).parent.mkdir(parents=True, exist_ok=True)
                 df.to_csv(pasta / nome, index=False)
@@ -235,6 +341,8 @@ class Analise:
         self._fig("inspecao", "item_a/ecg_qualidade.png",
                   utils_a.plotar_qualidade(t, canais, qualidade, sqi, fs, None, mascara))
         self._fig("inspecao", "item_a/ecg_espectro.png", utils_a.plotar_espectro(canais, fs, qualidade, None))
+        self.quadros["inspecao"] += [("item_a/verificacoes_tempo", utils_a.quadro_tempo(qualidade, sqi, fs)),
+                                     ("item_a/verificacoes_frequencia", utils_a.quadro_frequencia(qualidade))]
 
     # ------------------------------------------------------------------ 3 filtro da rede
     def _passo_rede(self):
@@ -269,6 +377,9 @@ class Analise:
         self._fig("rede", "item_a/ecg_espectro_sem_rede.png",
                   utils_a.plotar_espectro(canais, fs, qualidade_limpo, None,
                                           titulo="Espectro de amplitude depois do filtro da rede (LMS)"))
+        self.quadros["rede"].append(("item_a/verificacoes_frequencia_sem_rede",
+                                     utils_a.quadro_frequencia(qualidade_limpo,
+                                                               "Verificações em frequência, depois do filtro da rede")))
         self._log("rede", "   rede depois do filtro: " + " / ".join(
             f"{n} {q['rede_db'][round(f_rede / 10) * 10]:.1f}" for n, q in qualidade_limpo["canais"].items())
             + " dB acima da vizinhança")
@@ -544,7 +655,7 @@ class Analise:
         self._tab(P, "item_e/estatisticas_rr.csv", estatisticas_rr)
         self._log(P, f"\nFiltro MA-3: {len(RR_ms)} RR originais -> {len(rr_filtrado)} filtrados "
                      f"(2 transitórios descartados), atraso = 1 batimento")
-        self._log(P, estatisticas_rr.round(1).to_string(index=False))
+        self._log(P, texto_tabela(estatisticas_rr, 1))
         self._fig(P, "item_e/rr_filtrado.png",
                   utils_e.plotar_rr_filtrado(t_RR, RR_ms, rr_filtrado, t_rr_filtrado, t_rr_filtrado_sem_corr,
                                              3, None))
@@ -553,7 +664,7 @@ class Analise:
         resumo_selecao, mascaras_selecao = utils_f.resumir_selecao(series_f, 2)
         self._tab(P, "item_f/resumo_selecao_rr.csv", resumo_selecao)
         self._log(P, "\nSeleção M ± 2σ:")
-        self._log(P, resumo_selecao.round(1).to_string(index=False))
+        self._log(P, texto_tabela(resumo_selecao, 1))
         self._fig(P, "item_f/rr_selecao.png",
                   utils_f.plotar_selecao(series_f, mascaras_selecao, resumo_selecao, 2, None))
         r["mascaras_selecao"] = mascaras_selecao
@@ -594,8 +705,7 @@ class Analise:
         potencias = pd.DataFrame(linhas)
         self._tab(P, "item_g/potencias_espectrais.csv", potencias)
         self._log(P, "\nPotências por faixa (ms²):")
-        self._log(P, potencias[["Metodo", "Serie", "LF", "HF", "LF/HF", "Total", "VarianciaSinal_ms2"]].round(2)
-                  .to_string(index=False))
+        self._log(P, texto_tabela(potencias[["Metodo", "Serie", "LF", "HF", "LF/HF", "Total", "VarianciaSinal_ms2"]], 2))
 
         welch_tamanhos = {d: utils_g.calcular_welch(rr_unif["NN"], fs_rr, d) for d in (32, 64, 128)}
         tabela_tamanhos = pd.DataFrame(
@@ -605,8 +715,7 @@ class Analise:
               **utils_g.calcular_potencias_faixas(*espectro_per["NN"])}])
         self._tab(P, "item_g/welch_tamanho_pedaco_nn.csv", tabela_tamanhos)
         self._log(P, "\nNN: efeito do tamanho do pedaço do Welch")
-        self._log(P, tabela_tamanhos[["Metodo", "Pedacos", "Resolucao_Hz", "LF", "HF", "LF/HF"]].round(4)
-                  .to_string(index=False))
+        self._log(P, texto_tabela(tabela_tamanhos[["Metodo", "Pedacos", "Resolucao_Hz", "LF", "HF", "LF/HF"]], 4))
 
         aic = {n: utils_g.calcular_aic(x, ordens_testadas) for n, x in rr_unif.items()}
         for n, valores in aic.items():
@@ -634,5 +743,6 @@ class Analise:
         # Resumo para a tela final (a gravação dos arquivos é feita por ``salvar``)
         n_fig = sum(len(v) for v in self.figuras.values())
         n_tab = sum(len(v) for v in self.tabelas.values())
-        self._log("resultados", f"\nResultados: {n_fig} figuras e {n_tab} tabelas"
+        n_quadros = sum(len(v) for v in self.quadros.values())
+        self._log("resultados", f"\nResultados: {n_fig} figuras, {n_quadros} quadros de verificação e {n_tab} tabelas"
                                 + (f" | descrição: {self.descricao}" if self.descricao else ""))

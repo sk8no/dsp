@@ -1,0 +1,30 @@
+{
+  "arquivo": "ECG_XYZ.txt",
+  "descricao": "descricao",
+  "parametros": {
+    "canais": [
+      "X",
+      "Y",
+      "Z"
+    ],
+    "mascara_folga": 1.0,
+    "rede_frequencia": "auto",
+    "rede_limiar_db": 3.0,
+    "lms_tau": 1.0,
+    "fator_interpolacao": 4,
+    "janela_vista": [
+      180.0,
+      190.0
+    ],
+    "limiar_rho": 0.98,
+    "fracao_prematuro": 0.2,
+    "janela_antes": 0.25,
+    "janela_depois": 0.45,
+    "fator_rms": 2.5,
+    "rejeitado_mostrado": 1,
+    "fs_rr": 4.0,
+    "duracao_pedaco_welch": 128,
+    "ordem_ar": 24
+  },
+  "decisoes_manuais": []
+}
