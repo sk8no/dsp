@@ -445,10 +445,12 @@ def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5, masc
         prematuros: Booleano por batimento enquadrado (item C), ou None.
 
     Returns:
-        Dicionário com: aceitos, rms_dif, limiar_rms, mediana_alinhada, motivos (texto
-        por batimento, vazio = aceito sem ressalva), gravidade, ordem (rejeitados do pior
-        para o menos grave), perto (aceitos mais perto do limite) e manuais (índices
-        decididos à mão).
+        Dicionário com: aceitos (decisão final), rms_dif, limiar_rms, mediana_alinhada,
+        motivos (texto final por batimento, vazio = aceito sem ressalva), motivos_auto (só
+        os critérios automáticos), gravidade, ordem (rejeitados na decisão final, do pior
+        para o menos grave), sugeridos (rejeitados pelos critérios automáticos, do pior
+        para o menos grave), pendentes (sugeridos ainda sem decisão manual), perto (aceitos
+        pelos critérios mais perto do limite) e manuais (índices decididos à mão).
     """
     mediana_alinhada = {nome: np.median(q, axis=0) for nome, q in quadros_alinhados.items()}
     n_amostras = next(iter(quadros_alinhados.values())).shape[1]
@@ -475,6 +477,12 @@ def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5, masc
                for a, b, c, d in zip(falha_rho, falha_rms, mascarados, prematuros)]
     sem_mascara = np.maximum((1 - rho_melhor) / (1 - limiar_rho), rms_dif / limiar_rms)
     gravidade = np.where(mascarados | prematuros, np.inf, sem_mascara)
+    # Sugestão automática (antes das decisões manuais): o que a revisão mostra
+    motivos_auto = list(motivos)
+    auto_rejeitados = np.where(~aceitos)[0]
+    sugeridos = auto_rejeitados[np.lexsort((-sem_mascara[auto_rejeitados], -gravidade[auto_rejeitados]))]
+    auto_aceitos = np.where(aceitos)[0]
+    perto = auto_aceitos[np.argsort(-gravidade[auto_aceitos])][:n_perto]
 
     manuais = []
     for tempo, aceitar in (decisoes_manuais or {}).items():
@@ -490,11 +498,50 @@ def rejeitar(quadros_alinhados, rho_melhor, limiar_rho=0.98, fator_rms=2.5, masc
     rejeitados = np.where(~aceitos)[0]
     # do pior para o menos grave; empate entre mascarados: pela razão sem a máscara
     ordem = rejeitados[np.lexsort((-sem_mascara[rejeitados], -gravidade[rejeitados]))]
-    candidatos = np.where(aceitos)[0]
-    perto = candidatos[np.argsort(-gravidade[candidatos])][:n_perto]
+    pendentes = np.array([i for i in sugeridos if i not in manuais], dtype=int)
     return {"aceitos": aceitos, "rms_dif": rms_dif, "limiar_rms": limiar_rms,
-            "mediana_alinhada": mediana_alinhada, "motivos": motivos, "gravidade": gravidade,
-            "ordem": ordem, "perto": perto, "manuais": np.array(manuais, dtype=int)}
+            "mediana_alinhada": mediana_alinhada, "motivos": motivos, "motivos_auto": motivos_auto,
+            "gravidade": gravidade, "ordem": ordem, "sugeridos": sugeridos, "pendentes": pendentes,
+            "perto": perto, "manuais": np.array(manuais, dtype=int)}
+
+
+def _eixos_criterios(eixos, rejeicao, rho_melhor, limiar_rho, ms_mascarados, t_bat):
+    """Desenha os três critérios ao longo do registro (x = rejeitado) em três eixos."""
+    aceitos, rms_dif = rejeicao["aceitos"], rejeicao["rms_dif"]
+    criterios = [(rho_melhor, limiar_rho, "1) Correlação do QRS com o modelo", "Correlação"),
+                 (rms_dif, rejeicao["limiar_rms"], "2) RMS da diferença para a mediana", "RMS"),
+                 (ms_mascarados, None, "3) Máscara: ms não confiáveis na janela", "ms")]
+    for ax, (valor, limiar, titulo, rotulo) in zip(eixos, criterios):
+        ax.plot(t_bat[aceitos], valor[aceitos], "o", markersize=3, label="aceito")
+        ax.plot(t_bat[~aceitos], valor[~aceitos], "x", color="tab:red", markersize=9, label="rejeitado")
+        if limiar is not None:
+            ax.axhline(limiar, color="tab:red", linestyle="--", linewidth=0.8, label=f"limiar = {limiar:.3g}")
+        if rotulo == "RMS":
+            ax.set_ylim(0, 3 * limiar)                  # corta os muito grandes para ver os outros
+        ax.set_title(titulo, fontsize=10)
+        ax.set_xlabel("Instante do batimento (s)")
+        ax.set_ylabel(rotulo)
+        ax.legend(loc="best", fontsize=7)
+        ax.grid(True, alpha=0.3)
+
+
+def plotar_criterios(rejeicao, rho_melhor, limiar_rho, ms_mascarados, t_bat, arquivo):
+    """Salva os três critérios de rejeição ao longo do registro (correlação, RMS e máscara).
+
+    Args:
+        rejeicao: Saída de ``rejeitar``.
+        rho_melhor: Correlação de cada batimento com o modelo.
+        limiar_rho: Correlação mínima.
+        ms_mascarados: ms mascarados na janela de cada batimento.
+        t_bat: Instante de cada batimento, em s.
+        arquivo: Caminho do PNG (None: só devolve a figura).
+    """
+    fig, eixos = plt.subplots(1, 3, figsize=(17, 4.5))
+    _eixos_criterios(eixos, rejeicao, rho_melhor, limiar_rho, ms_mascarados, t_bat)
+    plt.tight_layout()
+    if arquivo is not None:
+        fig.savefig(arquivo, dpi=150)
+    return fig
 
 
 def plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_mascarados, t_bat,
@@ -530,23 +577,8 @@ def plotar_rejeicao(quadros_alinhados, rejeicao, rho_melhor, limiar_rho, ms_masc
     cima = grade[0].subgridspec(1, 4, width_ratios=[1, 1, 1, 1.25])
     baixo = grade[1].subgridspec(1, len(quadros_alinhados))
 
-    criterios = [(rho_melhor, limiar_rho, "1) Correlação do QRS com o modelo", "Correlação"),
-                 (rms_dif, rejeicao["limiar_rms"], "2) RMS da diferença para a mediana", "RMS"),
-                 (ms_mascarados, None, "3) Máscara: ms não confiáveis na janela", "ms")]
-    for col, (valor, limiar, titulo, rotulo) in enumerate(criterios):
-        ax = fig.add_subplot(cima[col])
-        ax.plot(t_bat[aceitos], valor[aceitos], "o", markersize=3, label="aceito")
-        ax.plot(t_bat[~aceitos], valor[~aceitos], "x", color="tab:red", markersize=9, label="rejeitado")
-        if limiar is not None:
-            ax.axhline(limiar, color="tab:red", linestyle="--", linewidth=0.8,
-                       label=f"limiar = {limiar:.3g}")
-        if col == 1:
-            ax.set_ylim(0, 3 * limiar)                  # corta os muito grandes para ver os outros
-        ax.set_title(titulo, fontsize=10)
-        ax.set_xlabel("Instante do batimento (s)")
-        ax.set_ylabel(rotulo)
-        ax.legend(loc="best", fontsize=7)
-        ax.grid(True, alpha=0.3)
+    _eixos_criterios([fig.add_subplot(cima[col]) for col in range(3)], rejeicao, rho_melhor, limiar_rho,
+                     ms_mascarados, t_bat)
 
     ax = fig.add_subplot(cima[3])
     ax.axis("off")

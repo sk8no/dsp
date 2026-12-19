@@ -41,11 +41,12 @@ PASSOS = [
     ("interpolacao", "4  Interpolação"),
     ("deteccao", "5  Detecção"),
     ("batimentos", "6  Batimentos e RR"),
-    ("promediacao", "7  Promediação"),
-    ("qrs_qt", "8  QRS e QT"),
-    ("vfc_tempo", "9  Variabilidade: tempo"),
-    ("vfc_frequencia", "10 Variabilidade: frequência"),
-    ("resultados", "11 Resultados"),
+    ("rejeicao", "7  Rejeição"),
+    ("promediacao", "8  Promediação"),
+    ("qrs_qt", "9  QRS e QT"),
+    ("vfc_tempo", "10 Variabilidade: tempo"),
+    ("vfc_frequencia", "11 Variabilidade: frequência"),
+    ("resultados", "12 Resultados"),
 ]
 CHAVES = [chave for chave, _ in PASSOS]
 
@@ -54,7 +55,9 @@ CHAVES = [chave for chave, _ in PASSOS]
 # Mantenha em dia com o código quando um método mudar.
 METODOS = {
     "carregar": [
-        "Arquivo de texto do professor: 1 linha de cabeçalho; colunas tempo, referência (ignorada), X, Y, Z",
+        "ECG de 3 canais: arquivo de texto do professor, 1 linha de cabeçalho; colunas tempo, "
+        "referência (ignorada), X, Y, Z",
+        "Cinta Polar H10 e PPG: ainda não implementados (falta um arquivo de exemplo)",
         "fs pelo primeiro passo da coluna de tempo (1000 Hz); eixo de tempo montado pelo índice",
     ],
     "inspecao": [
@@ -92,15 +95,19 @@ METODOS = {
         "Tipo: forma diferente (correlação < limiar) + prematuro = ventricular; forma normal + prematuro = "
         "supraventricular; forma diferente sem ser prematuro = artefato (fica na série NN)",
         "Usa as marcas da detecção (1 ms): basta para comparar diferenças de 20%",
+        "Instantes precisos para o RR: marca alinhada (0,25 ms) em todo batimento cuja forma passou",
+    ],
+    "rejeicao": [
+        "Quatro critérios: correlação do QRS com o modelo, RMS da diferença para a mediana (sem a reta "
+        "de cada batimento, nos canais escolhidos), máscara de saturação e prematuridade",
+        "Ordem de gravidade: quanto cada batimento passa do limite (máscara e prematuro vão para o topo)",
+        "Decisões manuais (aba de revisão) têm a palavra final; ficam na sessão",
     ],
     "promediacao": [
-        "Rejeição: correlação do QRS, RMS da diferença para a mediana (sem a reta de cada batimento), "
-        "máscara de saturação e prematuridade; decisões manuais têm a palavra final",
         "Promediado: média dos batimentos aceitos, alinhados a 4000 Hz",
         "Ruído residual: média alternada (+/−) e segmento isoelétrico (−250 a −170 ms)",
         "Vetor magnitude (só com X, Y e Z): passa-altas Butterworth de 4ª ordem, ida e volta, "
         "cortes de 25, 40 e 80 Hz",
-        "Instantes precisos: marca alinhada (0,25 ms) em todo batimento cuja forma passou",
     ],
     "qrs_qt": [
         "Início e fim do QRS: energia das derivadas no promediado (suavização de 5 ms), limiar de 1% do máximo",
@@ -131,10 +138,19 @@ METODOS = {
 }
 
 
+# Tipos de registro que o programa conhece: (nome na tela, canais possíveis, já implementado?)
+TIPOS_REGISTRO = {
+    "ecg_3_canais": ("ECG de 3 canais X, Y, Z (arquivo do professor)", ["X", "Y", "Z"], True),
+    "ecg_polar": ("ECG da cinta Polar H10 (1 canal)", ["ECG"], False),     # falta um arquivo de exemplo
+    "ppg": ("PPG (fotopletismografia)", ["PPG"], False),                   # outra análise: pulso, não QRS
+}
+
+
 @dataclass
 class Parametros:
     """Escolhas do usuário. Cada campo diz em que passo é usado pela primeira vez."""
 
+    tipo_registro: str = "ecg_3_canais"   # carregar: ecg_3_canais, ecg_polar ou ppg (ver TIPOS_REGISTRO)
     canais: list = field(default_factory=lambda: ["X", "Y", "Z"])   # carregar
     mascara_folga: float = 0.050          # inspecao: folga em volta da saturação (s)
     rede_frequencia: object = "auto"      # rede: "auto", 50, 60 ou None (sem filtro)
@@ -144,10 +160,9 @@ class Parametros:
     janela_vista: tuple = (180.0, 190.0)  # interpolacao: trecho das figuras no tempo (s)
     limiar_rho: float = 0.98              # batimentos: correlação mínima (forma do QRS)
     fracao_prematuro: float = 0.20        # batimentos: quanto antes chega uma extrassístole
-    janela_antes: float = 0.250           # promediacao: janela antes da marca (s)
-    janela_depois: float = 0.450          # promediacao: janela depois da marca (s)
-    fator_rms: float = 2.5                # promediacao: limite do RMS (x a mediana)
-    rejeitado_mostrado: int = 1           # promediacao: linha da tabela de rejeição mostrada
+    janela_antes: float = 0.250           # batimentos: janela antes da marca (s)
+    janela_depois: float = 0.450          # batimentos: janela depois da marca (s)
+    fator_rms: float = 2.5                # rejeicao: limite do RMS (x a mediana)
     fs_rr: float = 4.0                    # vfc_tempo: reamostragem do RR (Hz)
     duracao_pedaco_welch: float = 128     # vfc_frequencia: pedaço do Welch (s)
     ordem_ar: int = 24                    # vfc_frequencia: ordem do modelo AR
@@ -155,11 +170,11 @@ class Parametros:
 
 # Primeiro passo em que cada parâmetro é usado (mudar o parâmetro refaz dali em diante)
 PASSO_DO_PARAMETRO = {
-    "canais": "carregar", "mascara_folga": "inspecao", "rede_frequencia": "rede",
+    "tipo_registro": "carregar", "canais": "carregar", "mascara_folga": "inspecao", "rede_frequencia": "rede",
     "rede_limiar_db": "rede", "lms_tau": "rede", "fator_interpolacao": "interpolacao",
     "janela_vista": "interpolacao", "limiar_rho": "batimentos", "fracao_prematuro": "batimentos",
-    "janela_antes": "promediacao", "janela_depois": "promediacao", "fator_rms": "promediacao",
-    "rejeitado_mostrado": "promediacao", "fs_rr": "vfc_tempo",
+    "janela_antes": "batimentos", "janela_depois": "batimentos", "fator_rms": "rejeicao",
+    "fs_rr": "vfc_tempo",
     "duracao_pedaco_welch": "vfc_frequencia", "ordem_ar": "vfc_frequencia",
 }
 
@@ -199,7 +214,9 @@ class Analise:
         self.tabelas = {k: [] for k in CHAVES}                 # passo -> [(arquivo, DataFrame)]
         self.quadros = {k: [] for k in CHAVES}                 # passo -> [(arquivo sem extensão, quadro)]
         self.registro = {k: [] for k in CHAVES}                # passo -> linhas de texto
-        self.alertas = {k: [] for k in CHAVES}                 # passo -> avisos (⚠ no menu)
+        # Dois tipos de alerta (ícones diferentes no menu):
+        self.avisos = {k: [] for k in CHAVES}                  # achados nos dados ("i" azul): só informam
+        self.acoes = {k: [] for k in CHAVES}                   # algo para o usuário fazer ("!" laranja)
         self.feitos = []                                       # passos já rodados, em ordem
         self.eco = True                                        # imprimir o registro no terminal
 
@@ -211,7 +228,9 @@ class Analise:
         if not sessao.exists():
             return cls(arquivo)
         dados = json.loads(sessao.read_text(encoding="utf-8"))
-        p = Parametros(**{**asdict(Parametros()), **dados.get("parametros", {})})
+        conhecidos = {c for c in asdict(Parametros())}       # ignora parâmetros que deixaram de existir
+        salvos = {k: v for k, v in dados.get("parametros", {}).items() if k in conhecidos}
+        p = Parametros(**{**asdict(Parametros()), **salvos})
         p.janela_vista = tuple(p.janela_vista)
         decisoes = {float(d["tempo_s"]): d["decisao"] == "aceitar" for d in dados.get("decisoes_manuais", [])}
         return cls(arquivo, p, dados.get("descricao", ""), decisoes)
@@ -247,7 +266,8 @@ class Analise:
         for c in CHAVES[CHAVES.index(passo):]:
             for _, fig in self.figuras[c]:
                 plt.close(fig)
-            self.figuras[c], self.tabelas[c], self.registro[c], self.alertas[c] = [], [], [], []
+            self.figuras[c], self.tabelas[c], self.registro[c] = [], [], []
+            self.avisos[c], self.acoes[c] = [], []
             self.quadros[c] = []
             if c in self.feitos:
                 self.feitos.remove(c)
@@ -259,19 +279,30 @@ class Analise:
             setattr(self.p, nome, valor)
         self.invalidar_a_partir(CHAVES[primeiro])
 
+    def decidir_varios(self, tempos_s, aceitar):
+        """A mesma decisão para vários batimentos (ex.: rejeitar todos os pendentes)."""
+        for t in tempos_s:
+            self.decidir_batimento(t, aceitar)
+
     def decidir_batimento(self, tempo_s, aceitar):
-        """Decisão manual sobre um batimento (None apaga a decisão); refaz da promediação em diante."""
-        if aceitar is None:
-            self.decisoes_manuais.pop(tempo_s, None)
-        else:
-            self.decisoes_manuais[tempo_s] = aceitar
-        self.invalidar_a_partir("promediacao")
+        """Decisão manual sobre um batimento (None apaga a decisão); refaz da rejeição em diante.
+
+        A decisão fica guardada pelo instante do batimento (procurado com tolerância de 100 ms).
+        """
+        tempo_s = round(float(tempo_s), 3)
+        for t in [t for t in self.decisoes_manuais if abs(t - tempo_s) <= 0.100]:
+            del self.decisoes_manuais[t]                        # uma decisão por batimento
+        if aceitar is not None:
+            self.decisoes_manuais[tempo_s] = bool(aceitar)
+        self.invalidar_a_partir("rejeicao")
 
     def estado(self, passo):
-        """'feito', 'alerta', 'pendente' (para os ícones do menu)."""
+        """Para os ícones do menu: 'nao_rodado', 'acao' (algo a fazer), 'aviso' (achado) ou 'feito'."""
         if passo not in self.feitos:
-            return "pendente"
-        return "alerta" if self.alertas[passo] else "feito"
+            return "nao_rodado"
+        if self.acoes[passo]:
+            return "acao"
+        return "aviso" if self.avisos[passo] else "feito"
 
     def arquivos_a_salvar(self, passo):
         """Nomes (relativos à pasta de saída) de tudo o que ``salvar`` grava para um passo."""
@@ -297,8 +328,10 @@ class Analise:
         self.salvar_sessao()
 
     # ------------------------------------------------------------------ auxiliares
-    def _log(self, passo, texto=""):
-        self.registro[passo].append(texto)
+    def _log(self, passo, texto="", detalhe=False):
+        """Linha do registro. ``detalhe``: vai só para o terminal (a interface mostra de outro jeito)."""
+        if not detalhe:
+            self.registro[passo].append(texto)
         if self.eco:
             print(texto)
 
@@ -311,6 +344,9 @@ class Analise:
     # ------------------------------------------------------------------ 1 carregar
     def _passo_carregar(self):
         r, p = self.r, self.p
+        nome_tipo, _, pronto = TIPOS_REGISTRO[p.tipo_registro]
+        if not pronto:
+            raise NotImplementedError(f"a leitura de \"{nome_tipo}\" ainda não foi feita")
         t, canais, fs, t_arquivo = utils_a.carregar_ecg(self.arquivo)
         faltam = [c for c in p.canais if c not in canais]
         if faltam:
@@ -320,6 +356,7 @@ class Analise:
         # O vetor magnitude só tem sentido com as 3 derivações ortogonais (é o tamanho do
         # vetor elétrico do coração no espaço); com outra escolha, essa etapa é pulada.
         r["tem_xyz"] = set(p.canais) == {"X", "Y", "Z"}
+        self._log("carregar", f"Arquivo: {self.arquivo.name} ({nome_tipo}) | canais: {', '.join(p.canais)}")
         self._log("carregar", f"{len(t)} amostras | fs = {fs:.0f} Hz | duração = {len(t) / fs:.1f} s "
                               f"({len(t) / fs / 60:.1f} min)")
 
@@ -337,7 +374,7 @@ class Analise:
                   " | ".join(f"{n} {m.sum() / fs:.2f} s" for n, m in mascara.items()))
         for nome, q in qualidade["canais"].items():
             if q["n_saturadas"]:
-                self.alertas["inspecao"].append(f"{nome}: {q['n_saturadas']} amostras saturadas")
+                self.avisos["inspecao"].append(f"{nome}: {q['n_saturadas']} amostras saturadas")
         self._fig("inspecao", "item_a/ecg_qualidade.png",
                   utils_a.plotar_qualidade(t, canais, qualidade, sqi, fs, None, mascara))
         self._fig("inspecao", "item_a/ecg_espectro.png", utils_a.plotar_espectro(canais, fs, qualidade, None))
@@ -421,109 +458,118 @@ class Analise:
 
     # ------------------------------------------------------------------ 6 batimentos e RR
     def _passo_batimentos(self):
-        # Classificação de cada batimento (normal, ventricular, supraventricular, artefato).
-        # Usa as marcas da detecção (1 ms): o critério de prematuridade compara diferenças de
-        # 20% (~200 ms), e a precisão de 1 ms basta (testado: mesma classificação que com as
-        # marcas alinhadas). O RR preciso (0,25 ms), com as marcas alinhadas, é calculado na
-        # promediação e usado no QT e na variabilidade.
-        # A forma do QRS (correlação com o modelo) precisa do enquadramento e do alinhamento:
-        # eles são feitos aqui, e a promediação aproveita.
+        # Enquadramento e alinhamento (precisam da forma do QRS, que a classificação usa) e a
+        # classificação de cada batimento (normal, ventricular, supraventricular, artefato).
+        # A classificação usa as marcas da detecção (1 ms): o critério de prematuridade compara
+        # diferenças de 20% (~200 ms), e 1 ms basta (testado: a mesma classificação que com as
+        # marcas alinhadas). Os instantes precisos (0,25 ms) saem do alinhamento.
         r, p = self.r, self.p
-        fs, fs_novo, L = r["fs"], r["fs_novo"], r["L"]
+        P = "batimentos"
+        fs, fs_novo, L, t_4k = r["fs"], r["fs_novo"], r["L"], r["t_4k"]
         n_antes = int(p.janela_antes * fs_novo)
         n_depois = int(p.janela_depois * fs_novo)
-        marcas_4k, quadros, n_descartados = utils_b.enquadrar(r["canais_4k"], r["picos"] * L, n_antes, n_depois)
-        qrs_ini = int(-0.050 * fs_novo)           # -200 amostras a 4000 Hz
-        qrs_fim = int(0.070 * fs_novo)            # +280 amostras
-        desloc_max = int(0.010 * fs_novo)         # 10 ms
-        alinhamento = utils_b.alinhar(r["canais_4k"], quadros, marcas_4k, n_antes, n_depois,
-                                      qrs_ini, qrs_fim, desloc_max)
-        rho = alinhamento["rho_melhor"]
-        marcas_det_4k = r["picos"] * L
-        t_det = r["picos"] / fs
-        ectopicos, envolve_ext, tipo_bat = utils_c.identificar_ectopicos(
-            t_det, rho, p.limiar_rho, marcas_4k, marcas_det_4k, p.fracao_prematuro)
-        r.update(n_antes=n_antes, n_depois=n_depois, marcas_4k=marcas_4k, quadros=quadros,
-                 n_descartados=n_descartados, qrs_ini=qrs_ini, qrs_fim=qrs_fim, desloc_max=desloc_max,
-                 alinhamento=alinhamento, marcas_det_4k=marcas_det_4k, ectopicos=ectopicos,
-                 envolve_ext=envolve_ext, tipo_bat=tipo_bat)
-        self._log("batimentos", f"Batimentos ectópicos (prematuros): {np.sum(ectopicos)}")
-        for k in np.where(tipo_bat != "normal")[0]:
-            self._log("batimentos", f"   {t_det[k]:6.1f} s: {tipo_bat[k]}"
-                      + (" (sai da série NN)" if ectopicos[k] else " (fica na série NN)"))
-            self.alertas["batimentos"].append(f"{t_det[k]:.1f} s: {tipo_bat[k]}")
-        RR_det, t_RR_det = utils_c.calcular_intervalos_rr(t_det)
-        self._fig("batimentos", "item_c/RR_tempo.png",
-                  utils_c.plotar_rr(t_RR_det, RR_det, envolve_ext, None, t_det, tipo_bat))
-
-    # ------------------------------------------------------------------ 7 promediação
-    def _passo_promediacao(self):
-        r, p = self.r, self.p
-        fs, fs_novo, L = r["fs"], r["fs_novo"], r["L"]
-        n_antes, n_depois = r["n_antes"], r["n_depois"]
         n_janela = n_antes + n_depois
-        marcas_4k, quadros, t_4k = r["marcas_4k"], r["quadros"], r["t_4k"]
         t_quadro = (np.arange(n_janela) - n_antes) / fs_novo * 1000   # eixo do recorte (ms), zero na marca
         ini, fim = p.janela_vista
-        P = "promediacao"
         # ---- enquadramento ----
-        self._log(P, f"\nEnquadramento: janela de -{p.janela_antes * 1000:.0f} a +{p.janela_depois * 1000:.0f} ms "
+        marcas_4k, quadros, n_descartados = utils_b.enquadrar(r["canais_4k"], r["picos"] * L, n_antes, n_depois)
+        self._log(P, f"Enquadramento: janela de -{p.janela_antes * 1000:.0f} a +{p.janela_depois * 1000:.0f} ms "
                      f"({n_janela} amostras a {fs_novo:.0f} Hz)")
-        self._log(P, f"Batimentos enquadrados: {len(marcas_4k)} | descartados nas bordas: {r['n_descartados']}")
+        self._log(P, f"Batimentos enquadrados: {len(marcas_4k)} | descartados nas bordas: {n_descartados}")
         self._log(P, f"Matriz de cada canal: {len(marcas_4k)} batimentos x {n_janela} amostras")
         self._fig(P, "item_b/enquadramento_janelas.png",
                   utils_b.plotar_enquadramento(r["t"], r["canais"], t_4k, marcas_4k, p.janela_antes,
                                                p.janela_depois, ini, fim, None))
-        # ---- alinhamento (feito no passo 6) ----
-        al = r["alinhamento"]
+        # ---- alinhamento ----
+        qrs_ini = int(-0.050 * fs_novo)           # -200 amostras a 4000 Hz
+        qrs_fim = int(0.070 * fs_novo)            # +280 amostras
+        desloc_max = int(0.010 * fs_novo)         # 10 ms
+        al = utils_b.alinhar(r["canais_4k"], quadros, marcas_4k, n_antes, n_depois, qrs_ini, qrs_fim, desloc_max)
         desloc, rho = al["desloc_melhor"], al["rho_melhor"]
-        marcas_alinhadas, quadros_alinhados = al["marcas_alinhadas"], al["quadros_alinhados"]
         self._log(P, f"\nAlinhamento: deslocamentos de {desloc.min() / fs_novo * 1000:+.2f} a "
                      f"{desloc.max() / fs_novo * 1000:+.2f} ms | mediana {np.median(desloc) / fs_novo * 1000:+.2f} ms")
         self._log(P, f"Correlação com o modelo: mediana {np.median(rho):.4f} | mínima {rho.min():.4f}")
         self._fig(P, "item_b/alinhamento_antes_depois.png",
-                  utils_b.plotar_alinhamento(quadros, quadros_alinhados, t_quadro, None))
+                  utils_b.plotar_alinhamento(quadros, al["quadros_alinhados"], t_quadro, None))
         self._fig(P, "item_b/alinhamento_zoom_qrs.png",
-                  utils_b.plotar_alinhamento(quadros, quadros_alinhados, t_quadro, None, zoom=(-60, 80)))
+                  utils_b.plotar_alinhamento(quadros, al["quadros_alinhados"], t_quadro, None, zoom=(-60, 80)))
         self._fig(P, "item_b/alinhamento_exemplo.png",
-                  utils_b.plotar_alinhamento_exemplo(r["canais_4k"], marcas_4k, t_4k, al, r["qrs_ini"],
-                                                     r["qrs_fim"], r["desloc_max"], fs_novo, None))
+                  utils_b.plotar_alinhamento_exemplo(r["canais_4k"], marcas_4k, t_4k, al, qrs_ini, qrs_fim,
+                                                     desloc_max, fs_novo, None))
+        # ---- classificação ----
+        marcas_det_4k = r["picos"] * L
+        t_det = r["picos"] / fs
+        ectopicos, envolve_ext, tipo_bat = utils_c.identificar_ectopicos(
+            t_det, rho, p.limiar_rho, marcas_4k, marcas_det_4k, p.fracao_prematuro)
+        self._log(P, f"\nBatimentos ectópicos (prematuros): {np.sum(ectopicos)}")
+        for k in np.where(tipo_bat != "normal")[0]:
+            self._log(P, f"   {t_det[k]:6.1f} s: {tipo_bat[k]}"
+                      + (" (sai da série NN)" if ectopicos[k] else " (fica na série NN)"))
+            self.avisos[P].append(f"{t_det[k]:.1f} s: {tipo_bat[k]}")
+        RR_det, t_RR_det = utils_c.calcular_intervalos_rr(t_det)
+        self._fig(P, "item_c/RR_tempo.png", utils_c.plotar_rr(t_RR_det, RR_det, envolve_ext, None, t_det, tipo_bat))
         # ---- instantes precisos ----
         # Marca alinhada (0,25 ms) em todo batimento cuja FORMA passou (correlação): o alinhamento
         # só depende da forma do QRS. Um batimento rejeitado por ruído ou máscara continua com a
         # marca alinhada; só os de forma diferente (extrassístole) ficam com a marca da detecção.
-        forma_ok = rho >= p.limiar_rho
-        t_bat, marcas_det_4k = utils_c.calcular_instantes(r["picos"], fs, L, marcas_4k, marcas_alinhadas,
-                                                          forma_ok, fs_novo)
+        t_bat, marcas_det_4k = utils_c.calcular_instantes(r["picos"], fs, L, marcas_4k, al["marcas_alinhadas"],
+                                                          rho >= p.limiar_rho, fs_novo)
         RR_ms, t_RR = utils_c.calcular_intervalos_rr(t_bat)
-        # ---- rejeição ----
-        prematuros = utils_c.por_enquadrado(r["ectopicos"], marcas_4k, marcas_det_4k)
-        t_bat_enq = t_4k[marcas_4k]               # instante de cada batimento enquadrado (s)
-        t_bat_alin = t_4k[marcas_alinhadas]       # depois do alinhamento (janela de cada batimento)
+        r.update(n_antes=n_antes, n_depois=n_depois, t_quadro=t_quadro, marcas_4k=marcas_4k, quadros=quadros,
+                 alinhamento=al, rho=rho, quadros_alinhados=al["quadros_alinhados"], marcas_det_4k=marcas_det_4k,
+                 ectopicos=ectopicos, envolve_ext=envolve_ext, tipo_bat=tipo_bat, t_bat=t_bat, RR_ms=RR_ms, t_RR=t_RR,
+                 t_bat_enq=t_4k[marcas_4k], t_bat_alin=t_4k[al["marcas_alinhadas"]])
+
+    # ------------------------------------------------------------------ 7 rejeição
+    def _passo_rejeicao(self):
+        # Rápido (menos de 1 s): só aplica os critérios aos batimentos já alinhados. Por isso a
+        # revisão manual na interface roda este passo de novo a cada decisão.
+        r, p = self.r, self.p
+        P = "rejeicao"
+        rho, t_bat_enq, t_bat_alin = r["rho"], r["t_bat_enq"], r["t_bat_alin"]
+        prematuros = utils_c.por_enquadrado(r["ectopicos"], r["marcas_4k"], r["marcas_det_4k"])
         mascarados, ms_mascarados = utils_b.batimentos_mascarados(r["mascara"], t_bat_alin, p.janela_antes,
-                                                                  p.janela_depois, fs)
+                                                                  p.janela_depois, r["fs"])
         # Decisões manuais (da sessão): têm a palavra final sobre os critérios automáticos
-        rejeicao = utils_b.rejeitar(quadros_alinhados, rho, p.limiar_rho, p.fator_rms, mascarados,
+        rejeicao = utils_b.rejeitar(r["quadros_alinhados"], rho, p.limiar_rho, p.fator_rms, mascarados,
                                     t_bat_alin, self.decisoes_manuais, prematuros=prematuros)
         aceitos, rms_dif = rejeicao["aceitos"], rejeicao["rms_dif"]
-        mediana_alinhada = rejeicao["mediana_alinhada"]
         n_aceitos = int(np.sum(aceitos))
         n_rejeitados = len(aceitos) - n_aceitos
         self._log(P, f"\nRejeição: correlação >= {p.limiar_rho}, RMS da diferença sem a reta <= "
                      f"{rejeicao['limiar_rms']:.3f} ({p.fator_rms} x {np.median(rms_dif):.3f}), nenhuma amostra "
                      f"mascarada na janela e não prematuro | decisões manuais: {len(rejeicao['manuais'])}")
-        self._log(P, f"Batimentos aceitos: {n_aceitos} | rejeitados: {n_rejeitados} (do pior para o menos grave)")
+        self._log(P, f"Batimentos aceitos: {n_aceitos} | rejeitados: {n_rejeitados}")
+        n_pend = len(rejeicao["pendentes"])
+        if n_pend:
+            # Não bloqueia: enquanto não houver decisão, vale a sugestão automática (rejeitar)
+            self._log(P, f"Sugeridos para rejeição sem revisão: {n_pend} (vale a sugestão automática)")
+            self.acoes[P].append(f"{n_pend} batimento(s) sugerido(s) para rejeição aguardando revisão; "
+                                   "até lá vale a sugestão automática")
+        # A lista detalhada vai só para o terminal: na interface ela está na aba de revisão
+        self._log(P, "   (rejeitados do pior para o menos grave; depois, os aceitos perto do limite)", detalhe=True)
         for i in rejeicao["ordem"]:
             self._log(P, f"   rejeitado: {t_bat_enq[i]:6.1f} s | correlação = {rho[i]:.4f} | RMS = {rms_dif[i]:.3f}"
-                         f" | máscara = {ms_mascarados[i]:.0f} ms | motivos: {rejeicao['motivos'][i]}")
+                         f" | máscara = {ms_mascarados[i]:.0f} ms | motivos: {rejeicao['motivos'][i]}", detalhe=True)
         for i in rejeicao["perto"]:
             self._log(P, f"   aceito perto do limite: {t_bat_enq[i]:6.1f} s | correlação = {rho[i]:.4f}"
-                         f" | RMS = {rms_dif[i]:.3f}")
+                         f" | RMS = {rms_dif[i]:.3f}", detalhe=True)
+        self._fig(P, "item_b/rejeicao_criterios.png",
+                  utils_b.plotar_criterios(rejeicao, rho, p.limiar_rho, ms_mascarados, t_bat_alin, None))
+        # Figura completa (critérios + tabela + pior batimento): só para os arquivos salvos
         self._fig(P, "item_b/rejeicao.png",
-                  utils_b.plotar_rejeicao(quadros_alinhados, rejeicao, rho, p.limiar_rho, ms_mascarados,
-                                          t_bat_alin, t_quadro, r["mascara"], fs, None,
-                                          posicao=p.rejeitado_mostrado))
-        # ---- promediação ----
+                  utils_b.plotar_rejeicao(r["quadros_alinhados"], rejeicao, rho, p.limiar_rho, ms_mascarados,
+                                          t_bat_alin, r["t_quadro"], r["mascara"], r["fs"], None))
+        r.update(rejeicao=rejeicao, aceitos=aceitos, n_aceitos=n_aceitos, ms_mascarados=ms_mascarados)
+
+    # ------------------------------------------------------------------ 8 promediação
+    def _passo_promediacao(self):
+        r = self.r
+        P = "promediacao"
+        fs_novo, L, t_quadro = r["fs_novo"], r["L"], r["t_quadro"]
+        quadros_alinhados, aceitos, n_aceitos = r["quadros_alinhados"], r["aceitos"], r["n_aceitos"]
+        mediana_alinhada = r["rejeicao"]["mediana_alinhada"]
+        n_rejeitados = len(aceitos) - n_aceitos
         promediado = utils_b.promediar(quadros_alinhados, aceitos)
         vm_sem_filtro = utils_b.calcular_vetor_magnitude(promediado) if r["tem_xyz"] else None
         self._log(P, f"\nPromediação: {n_aceitos} batimentos incluídos | {n_rejeitados} rejeitados")
@@ -557,9 +603,7 @@ class Analise:
         else:
             self._log(P, f"\nVetor magnitude: pulado (precisa dos canais X, Y e Z; "
                          f"escolhidos: {', '.join(promediado)})")
-        r.update(t_quadro=t_quadro, t_bat=t_bat, RR_ms=RR_ms, t_RR=t_RR, rejeicao=rejeicao, aceitos=aceitos,
-                 n_aceitos=n_aceitos, promediado=promediado, quadros_alinhados=quadros_alinhados,
-                 marcas_det_4k=marcas_det_4k)
+        r["promediado"] = promediado
 
     # ------------------------------------------------------------------ 8 QRS e QT
     def _passo_qrs_qt(self):

@@ -21,10 +21,18 @@
     "janela_antes": 0.25,
     "janela_depois": 0.45,
     "fator_rms": 2.5,
-    "rejeitado_mostrado": 1,
     "fs_rr": 4.0,
     "duracao_pedaco_welch": 120,
     "ordem_ar": 10
   },
-  "decisoes_manuais": []
+  "decisoes_manuais": [
+    {
+      "tempo_s": 35.313,
+      "decisao": "rejeitar"
+    },
+    {
+      "tempo_s": 68.805,
+      "decisao": "rejeitar"
+    }
+  ]
 }

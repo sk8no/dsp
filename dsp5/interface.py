@@ -26,10 +26,12 @@ from dataclasses import fields
 from pathlib import Path
 
 import matplotlib
+import numpy as np
 
 matplotlib.use("Agg")   # as figuras vão para dentro das abas; o pyplot não abre janelas
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
 from PySide6.QtCore import QEvent, QRect, QSize, Qt  # noqa: E402
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap  # noqa: E402
 from PySide6.QtWidgets import (  # noqa: E402
@@ -39,7 +41,7 @@ from PySide6.QtWidgets import (  # noqa: E402
     QTabWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from analise import CHAVES, METODOS, PASSO_DO_PARAMETRO, PASSOS, Analise, Parametros  # noqa: E402
+from analise import CHAVES, METODOS, PASSO_DO_PARAMETRO, PASSOS, TIPOS_REGISTRO, Analise, Parametros  # noqa: E402
 
 AZUL, ESCURO, CINZA = "#1d4ed8", "#1f2933", "#52606d"
 ESTILO_PRINCIPAL = (f"QPushButton{{background:{AZUL};color:white;border:0;border-radius:6px;"
@@ -48,17 +50,18 @@ ESTILO_SECUNDARIO = "QPushButton{background:white;border:1px solid #c3cad4;borde
 
 # Nome de cada parâmetro na tela
 ROTULOS = {
-    "canais": "Canais", "mascara_folga": "Folga da máscara (s)",
+    "tipo_registro": "Tipo de registro", "canais": "Canais", "mascara_folga": "Folga da máscara (s)",
     "rede_frequencia": "Frequência da rede", "rede_limiar_db": "Pico mínimo no modo automático (dB)",
     "lms_tau": "Constante de tempo do LMS, τ (s)", "fator_interpolacao": "Fator de interpolação L",
     "janela_vista": "Trecho mostrado (s): início, fim", "limiar_rho": "Correlação mínima (forma do QRS)",
     "fracao_prematuro": "Prematuro se o RR for menor em (fração)", "janela_antes": "Janela antes da marca (s)",
     "janela_depois": "Janela depois da marca (s)", "fator_rms": "Limite do RMS (× a mediana)",
-    "rejeitado_mostrado": "Linha da tabela de rejeição mostrada", "fs_rr": "Reamostragem do RR (Hz)",
+    "fs_rr": "Reamostragem do RR (Hz)",
     "duracao_pedaco_welch": "Pedaço do Welch (s)", "ordem_ar": "Ordem do modelo AR",
 }
+# Figuras que só vão para os arquivos salvos (na tela, a aba de revisão faz o papel delas)
+OCULTAS_NA_TELA = {"item_b/rejeicao.png"}
 OPCOES_REDE = [("Automática", "auto"), ("50 Hz", 50), ("60 Hz", 60), ("Sem filtro", None)]
-CANAIS_POSSIVEIS = ["X", "Y", "Z"]
 
 
 def rotulo_passo(chave):
@@ -73,27 +76,64 @@ def texto_valor(valor):
     return "sem filtro" if valor is None else str(valor)
 
 
+# Ícones do menu: (cor de fundo, símbolo, cor do símbolo)
+ICONES = {"feito": ("#3ebd93", "✓", ESCURO),       # rodou, nada a notar
+          "aviso": ("#3b82f6", "i", "white"),       # rodou; há um achado nos dados (só informa)
+          "acao": ("#f59e0b", "!", ESCURO)}         # rodou; há algo para o usuário fazer
+
+
 def icone_estado(estado):
-    """Bolinha do menu: ✓ verde (feito), ! laranja (alerta), ○ vazada (pendente)."""
+    """Bolinha do menu: ✓ verde, i azul, ! laranja ou ○ vazada (não rodado)."""
     pix = QPixmap(22, 22)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
     p.setRenderHint(QPainter.Antialiasing)
-    if estado == "pendente":
+    if estado not in ICONES:
         p.setPen(QColor("#9aa5b1"))
         p.drawEllipse(3, 3, 15, 15)
     else:
+        fundo, simbolo, cor = ICONES[estado]
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#3ebd93" if estado == "feito" else "#f59e0b"))
+        p.setBrush(QColor(fundo))
         p.drawEllipse(2, 2, 18, 18)
-        p.setPen(QColor(ESCURO))
+        p.setPen(QColor(cor))
         f = QFont()
         f.setBold(True)
         f.setPointSize(9)
         p.setFont(f)
-        p.drawText(QRect(2, 2, 18, 18), Qt.AlignCenter, "✓" if estado == "feito" else "!")
+        p.drawText(QRect(2, 2, 18, 18), Qt.AlignCenter, simbolo)
     p.end()
     return QIcon(pix)
+
+
+def ler_previa(caminho, n=12):
+    """Primeiras linhas do arquivo, separadas em colunas (só para mostrar; não carrega o registro).
+
+    Separador: ';', tabulação, ',' ou espaços, o que aparecer na primeira linha de dados.
+    Devolve (cabeçalho ou None, linhas, total de linhas do arquivo).
+    """
+    with open(caminho, encoding="utf-8", errors="replace") as f:
+        primeiras = [f.readline().rstrip("\n") for _ in range(n + 1)]
+        total = len(primeiras) + sum(1 for _ in f)
+    primeiras = [lin for lin in primeiras if lin.strip()]
+    if not primeiras:
+        return None, [], 0
+    amostra = primeiras[1] if len(primeiras) > 1 else primeiras[0]
+    sep = next((s_ for s_ in (";", "\t", ",") if s_ in amostra), None)   # None: espaços
+
+    def partes(lin):
+        return [c.strip() for c in lin.split(sep)] if sep else lin.split()
+
+    def eh_numero(c):
+        try:
+            float(c.replace(",", "."))
+            return True
+        except ValueError:
+            return False
+    cab = partes(primeiras[0])
+    if all(eh_numero(c) for c in cab):
+        return None, [partes(lin) for lin in primeiras[:n]], total
+    return cab, [partes(lin) for lin in primeiras[1:n + 1]], total
 
 
 _DECIMAL = re.compile(r"\d[.,]\d")
@@ -275,6 +315,207 @@ class PainelFigura(QWidget):
         lay.addWidget(barra)
 
 
+def _tabela_batimentos(linhas_titulos):
+    """Tabela só de leitura, uma linha por batimento, seleção por linha."""
+    t = QTableWidget(0, len(linhas_titulos))
+    t.setHorizontalHeaderLabels(linhas_titulos)
+    t.verticalHeader().setVisible(False)
+    t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    t.setSelectionBehavior(QAbstractItemView.SelectRows)
+    t.setSelectionMode(QAbstractItemView.SingleSelection)
+    cab = t.horizontalHeader()
+    for col in range(len(linhas_titulos)):
+        cab.setSectionResizeMode(col, QHeaderView.ResizeToContents)
+    cab.setStretchLastSection(True)
+    return t
+
+
+class AbaRevisao(QWidget):
+    """Revisão dos batimentos (passo 7).
+
+    À esquerda, duas tabelas:
+    - "Sugeridos para rejeição": os que os critérios automáticos rejeitam, do pior para o
+      menos grave. Motivo: o principal (todos aparecem à direita). Situação: "pendente"
+      até o usuário decidir. Embaixo, "Automático: rejeitar todos os pendentes".
+    - "Aceitos perto do limite" (ou todos os aceitos, com a caixa marcada): aceitos pelos
+      critérios, para conferir; não precisam de decisão.
+    À direita, o batimento sobre a mediana, todos os motivos e Aceitar / Rejeitar / Voltar a
+    pendente. Cada decisão vale na hora: o passo 7 roda de novo (menos de 1 s) e os passos
+    seguintes ficam pendentes. Enquanto houver pendentes, vale a sugestão automática.
+    """
+
+    def __init__(self, janela, selecionado=None, mostrar_todos=False):
+        super().__init__()
+        self.janela = janela
+        r = janela.analise.r
+        self.r, self.rej = r, r["rejeicao"]
+        self.mostrar_todos = mostrar_todos
+        rej = self.rej
+        self.manuais = set(int(i) for i in rej["manuais"])
+        self.sugeridos = [int(i) for i in rej["sugeridos"]]
+        if mostrar_todos:
+            self.outros = [i for i in range(len(rej["aceitos"])) if i not in self.sugeridos]
+        else:
+            self.outros = [int(i) for i in rej["perto"]]
+        self.atual = None
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 12)
+        lay.setSpacing(16)
+        esquerda = QVBoxLayout()
+        esquerda.addWidget(legenda(f"Sugeridos para rejeição ({len(rej['pendentes'])} pendentes)"))
+        self.tab_sug = _tabela_batimentos(["Tempo (s)", "Corr.", "RMS", "Másc. (ms)", "Motivo", "Situação"])
+        self._preencher(self.tab_sug, self.sugeridos, sugerido=True)
+        esquerda.addWidget(self.tab_sug, 3)
+        automatico = QPushButton("Automático: rejeitar todos os pendentes")
+        automatico.setMinimumHeight(34)
+        automatico.setStyleSheet(ESTILO_SECUNDARIO)
+        automatico.setEnabled(len(rej["pendentes"]) > 0)
+        automatico.clicked.connect(self._rejeitar_pendentes)
+        esquerda.addWidget(automatico)
+        esquerda.addWidget(legenda("Todos os aceitos pelos critérios" if mostrar_todos else
+                                   "Aceitos perto do limite (para conferir)"))
+        self.tab_outros = _tabela_batimentos(["Tempo (s)", "Corr.", "RMS", "Másc. (ms)", "Situação"])
+        self._preencher(self.tab_outros, self.outros, sugerido=False)
+        esquerda.addWidget(self.tab_outros, 2)
+        todos = QCheckBox("Mostrar todos os aceitos")
+        todos.setChecked(mostrar_todos)
+        todos.toggled.connect(self._alternar_todos)
+        esquerda.addWidget(todos)
+        lay.addLayout(esquerda, 2)
+
+        direita = QVBoxLayout()
+        self.titulo = QLabel("")
+        self.titulo.setStyleSheet("font-size:15px;font-weight:600")
+        self.detalhe = QLabel("")
+        self.detalhe.setWordWrap(True)
+        self.detalhe.setStyleSheet(f"color:{CINZA};font-size:13px")
+        direita.addWidget(self.titulo)
+        direita.addWidget(self.detalhe)
+        self.fig = Figure(figsize=(9, 3.2), dpi=100, layout="tight")   # figura própria (não passa pelo pyplot)
+        self.canvas = FigureCanvasQTAgg(self.fig)
+        direita.addWidget(self.canvas, 1)
+        botoes = QHBoxLayout()
+        for texto, valor, estilo in [("Aceitar", True, ESTILO_PRINCIPAL), ("Rejeitar", False, ESTILO_PRINCIPAL),
+                                     ("Voltar a pendente", None, ESTILO_SECUNDARIO)]:
+            b = QPushButton(texto)
+            b.setMinimumHeight(38)
+            b.setStyleSheet(estilo)
+            b.clicked.connect(lambda _=False, v=valor: self._decidir(v))
+            botoes.addWidget(b)
+        botoes.addStretch(1)
+        for texto, passo in [("◀ anterior", -1), ("próximo ▶", 1)]:
+            b = QPushButton(texto)
+            b.setMinimumHeight(38)
+            b.setStyleSheet(ESTILO_SECUNDARIO)
+            b.clicked.connect(lambda _=False, d=passo: self._andar(d))
+            botoes.addWidget(b)
+        direita.addLayout(botoes)
+        lay.addLayout(direita, 3)
+
+        self.tab_sug.currentCellChanged.connect(lambda lin, *_: self._escolher(self.tab_sug, lin))
+        self.tab_outros.currentCellChanged.connect(lambda lin, *_: self._escolher(self.tab_outros, lin))
+        # volta ao batimento que estava selecionado (ou o primeiro sugerido)
+        for tabela, lista in [(self.tab_sug, self.sugeridos), (self.tab_outros, self.outros)]:
+            if selecionado in lista:
+                tabela.setCurrentCell(lista.index(selecionado), 0)
+                break
+        else:
+            if self.sugeridos:
+                self.tab_sug.setCurrentCell(0, 0)
+            elif self.outros:
+                self.tab_outros.setCurrentCell(0, 0)
+
+    def _situacao(self, i):
+        if i in self.manuais:
+            return "aceito" if self.rej["aceitos"][i] else "rejeitado"
+        return "pendente" if i in self.sugeridos else "aceito (critérios)"
+
+    def _preencher(self, tabela, lista, sugerido):
+        r, rej = self.r, self.rej
+        tabela.setRowCount(len(lista))
+        for lin, i in enumerate(lista):
+            valores = [f"{r['t_bat_enq'][i]:.1f}", f"{r['rho'][i]:.3f}", f"{rej['rms_dif'][i]:.3f}",
+                       f"{r['ms_mascarados'][i]:.0f}"]
+            if sugerido:
+                valores.append(rej["motivos_auto"][i].split(", ")[0])     # só o principal (todos à direita)
+            valores.append(self._situacao(i))
+            for col, v in enumerate(valores):
+                item = QTableWidgetItem(v)
+                if sugerido and i not in self.manuais:
+                    item.setBackground(QColor("#fff4e5"))                # pendente
+                elif not rej["aceitos"][i]:
+                    item.setBackground(QColor("#fbe3e3"))                # rejeitado
+                if i in self.manuais:
+                    f = item.font()
+                    f.setBold(True)
+                    item.setFont(f)
+                tabela.setItem(lin, col, item)
+
+    def _escolher(self, tabela, lin):
+        lista = self.sugeridos if tabela is self.tab_sug else self.outros
+        if not 0 <= lin < len(lista):
+            return
+        outra = self.tab_outros if tabela is self.tab_sug else self.tab_sug
+        outra.blockSignals(True)
+        outra.clearSelection()
+        outra.setCurrentCell(-1, -1)
+        outra.blockSignals(False)
+        self.tabela_atual = tabela
+        self.atual = lista[lin]
+        self._desenhar(self.atual)
+
+    def _andar(self, d):
+        tabela = getattr(self, "tabela_atual", self.tab_sug)
+        if tabela.rowCount():
+            tabela.setCurrentCell(min(max(tabela.currentRow() + d, 0), tabela.rowCount() - 1), 0)
+
+    def _alternar_todos(self, sim):
+        self.janela.estado_revisao = (self.atual, sim)
+        self.janela.editores = {}
+        self.janela.escolher_passo("rejeicao")
+
+    def _decidir(self, valor):
+        if self.atual is not None:
+            self.janela.decidir([self.r["t_bat_alin"][self.atual]], valor, self.atual, self.mostrar_todos)
+
+    def _rejeitar_pendentes(self):
+        pend = [int(i) for i in self.rej["pendentes"]]
+        if pend:
+            self.janela.decidir([self.r["t_bat_alin"][i] for i in pend], False, self.atual, self.mostrar_todos)
+
+    def _desenhar(self, i):
+        r, rej = self.r, self.rej
+        t_quadro = r["t_quadro"]
+        aceito = bool(rej["aceitos"][i])
+        sugestao = "rejeitar" if i in self.sugeridos else "aceitar"
+        self.titulo.setText(f"Batimento de {r['t_bat_enq'][i]:.1f} s – situação: {self._situacao(i)}")
+        self.detalhe.setText(f"Sugestão automática: {sugestao}"
+                             + (f" (motivos: {rej['motivos_auto'][i]})" if rej["motivos_auto"][i] else "")
+                             + f" | correlação {r['rho'][i]:.3f} | RMS {rej['rms_dif'][i]:.3f} "
+                             f"(limite {rej['limiar_rms']:.3f}) | máscara {r['ms_mascarados'][i]:.0f} ms")
+        self.fig.clear()
+        nomes = list(r["quadros_alinhados"])
+        mascara = r["mascara"]
+        n_mascara = len(next(iter(mascara.values())))
+        idx = np.clip(np.round((r["t_bat_alin"][i] + t_quadro / 1000) * r["fs"]).astype(int), 0, n_mascara - 1)
+        for k, nome in enumerate(nomes):
+            ax = self.fig.add_subplot(1, len(nomes), k + 1)
+            ax.plot(t_quadro, rej["mediana_alinhada"][nome], color="black", linewidth=1.4, label="mediana")
+            ax.plot(t_quadro, r["quadros_alinhados"][nome][i], color="tab:blue" if aceito else "tab:red",
+                    linewidth=0.8, label="este batimento")
+            if mascara[nome][idx].any():
+                ax.fill_between(t_quadro, 0, 1, where=mascara[nome][idx], color="tab:gray", alpha=0.3,
+                                transform=ax.get_xaxis_transform(), label="mascarado")
+            ax.set_title(f"Canal {nome}", fontsize=10)
+            ax.set_xlabel("ms em relação à marca", fontsize=8)
+            ax.tick_params(labelsize=8)
+            ax.grid(True, alpha=0.3)
+            if k == 0:
+                ax.legend(fontsize=7, loc="upper right")
+        self.canvas.draw_idle()
+
+
 class Janela(QMainWindow):
     def __init__(self, arquivo=None):
         super().__init__()
@@ -283,6 +524,7 @@ class Janela(QMainWindow):
         self.passo = "carregar"
         self.editores = {}
         self.janelas_soltas = []                  # cópias abertas em janela separada
+        self.estado_revisao = (None, False)       # (batimento selecionado, mostrar todos) na revisão
         self.pasta_saida = Path(__file__).parent
 
         central = QWidget()
@@ -312,13 +554,18 @@ class Janela(QMainWindow):
         corpo.addWidget(self.menu)
         self.abas = QTabWidget()
         self.abas.setDocumentMode(True)
+        self.aba_por_passo = {}                   # última aba aberta em cada passo (volta nela)
+        self.montando_abas = False
+        self.abas.currentChanged.connect(self._lembrar_aba)
         corpo.addWidget(self.abas, 1)
 
         self.statusBar().showMessage("Pronto")
+        # Arquivo padrão já escolhido, mas NÃO carregado: o usuário pode trocar antes de executar
         arquivo = arquivo or (Path(__file__).parent / "ECG_XYZ.txt")
         if Path(arquivo).exists():
             self.abrir(arquivo)
         self.menu.setCurrentRow(0)
+        self.escolher_passo("carregar")
 
     # ------------------------------------------------------------------ cabeçalho
     def _montar_cabecalho(self):
@@ -347,7 +594,7 @@ class Janela(QMainWindow):
         a = self.analise
         if a is None:
             return
-        self.rotulo_arquivo.setText(a.arquivo.name)
+        self.rotulo_arquivo.setText(a.arquivo.name + ("" if "carregar" in a.feitos else "  (não carregado)"))
         self.rotulo_arquivo.setToolTip(str(a.arquivo.resolve()))
         info = ""
         if self.passo in a.feitos:
@@ -385,14 +632,24 @@ class Janela(QMainWindow):
             self.abrir(caminho)
 
     def abrir(self, caminho):
+        """Escolhe o arquivo de trabalho (com a sessão dele, se houver), sem carregar ainda.
+
+        O registro só é lido quando o usuário clica em Executar no passo 1 (ou Rodar tudo).
+        """
         if self.analise is not None:
-            self.analise.salvar_sessao()
+            if "carregar" in self.analise.feitos:
+                self.analise.salvar_sessao()
             self.analise.invalidar_a_partir("carregar")
         self.analise = Analise.abrir(caminho)       # recupera a sessão, se houver
         self.analise.eco = False                    # o registro vai para a tela, não para o terminal
         self.pasta_saida = self.analise.arquivo.parent
         self.editores = {}
-        self.rodar_ate("carregar")
+        self._atualizar_menu()
+        self.passo = "carregar"
+        if self.menu.currentRow() != 0:
+            self.menu.setCurrentRow(0)
+        else:
+            self.escolher_passo("carregar", aba_parametros=True)
 
     def salvar(self):
         if self.analise is None:
@@ -445,6 +702,19 @@ class Janela(QMainWindow):
         self.editores = {}                 # já aplicados; a tela é remontada abaixo
         self.escolher_passo(self.passo, aba_parametros=True)   # fica na aba com o registro do que rodou
 
+    def decidir(self, tempos_s, aceitar, selecionado, mostrar_todos):
+        """Decisão manual na revisão: grava, refaz só a rejeição (rápido) e volta para a revisão."""
+        self.analise.decidir_varios(tempos_s, aceitar)       # os passos seguintes ficam pendentes
+        self._ocupado(True, "Aplicando a decisão…")
+        try:
+            self.analise.rodar("rejeicao")
+        finally:
+            self._ocupado(False)
+        self._atualizar_menu()
+        self.estado_revisao = (selecionado, mostrar_todos)
+        self.editores = {}
+        self.escolher_passo("rejeicao")                       # abre na aba de revisão
+
     # ------------------------------------------------------------------ parâmetros
     def _aplicar_parametros(self):
         """Lê os campos do passo mostrado; o que mudou vai para ``analise.alterar``."""
@@ -458,7 +728,7 @@ class Janela(QMainWindow):
                     valor = [c for c, caixa in editor.items() if caixa.isChecked()]
                     if not valor:
                         raise ValueError("escolha pelo menos um canal")
-                elif tipo == "rede":
+                elif tipo in ("rede", "tipo"):
                     valor = editor.currentData()
                 elif tipo == "tupla":
                     valor = tuple(float(v.replace(",", ".")) for v in editor.text().split(";" if ";" in editor.text()
@@ -489,12 +759,22 @@ class Janela(QMainWindow):
             if PASSO_DO_PARAMETRO.get(nome) != self.passo:
                 continue
             valor = getattr(p, nome)
-            if nome == "canais":
+            if nome == "tipo_registro":
+                combo = QComboBox()
+                for chave_t, (texto, _, pronto) in TIPOS_REGISTRO.items():
+                    combo.addItem(texto if pronto else f"{texto} – em breve", chave_t)
+                    if not pronto:                  # aparece, mas ainda não dá para escolher
+                        combo.model().item(combo.count() - 1).setEnabled(False)
+                combo.setCurrentIndex(list(TIPOS_REGISTRO).index(valor))
+                combo.currentIndexChanged.connect(lambda _: self._mudar_tipo(combo.currentData()))
+                self.editores[nome] = ("tipo", combo)
+                form.addRow(ROTULOS[nome], combo)
+            elif nome == "canais":
                 linha = QWidget()
                 lay = QHBoxLayout(linha)
                 lay.setContentsMargins(0, 0, 0, 0)
                 caixas = {}
-                for c in CANAIS_POSSIVEIS:
+                for c in TIPOS_REGISTRO[p.tipo_registro][1]:
                     caixas[c] = QCheckBox(c)
                     caixas[c].setChecked(c in valor)
                     lay.addWidget(caixas[c])
@@ -527,18 +807,42 @@ class Janela(QMainWindow):
     def _mudar_descricao(self, texto):
         self.analise.descricao = texto
 
+    def _mudar_tipo(self, tipo):
+        """Outro tipo de registro: os canais passam a ser os daquele tipo."""
+        if tipo != self.analise.p.tipo_registro:
+            self.analise.alterar(tipo_registro=tipo, canais=list(TIPOS_REGISTRO[tipo][1]))
+            self.editores = {}
+            self._atualizar_menu()
+            self.escolher_passo("carregar", aba_parametros=True)
+
     # ------------------------------------------------------------------ abas do passo
+    def _lembrar_aba(self, indice):
+        if not self.montando_abas and indice >= 0:
+            self.aba_por_passo[self.passo] = self.abas.tabText(indice)
+
     def escolher_passo(self, chave, aba_parametros=False):
         if self.editores and self._aplicar_parametros():    # não perde o que foi editado no passo anterior
             self._atualizar_menu()
         self.editores = {}       # os campos antigos vão ser apagados junto com as abas
         self.passo = chave
+        self.montando_abas = True
         while self.abas.count():                          # apaga as abas antigas (e seus canvas)
             w = self.abas.widget(0)
             self.abas.removeTab(0)
             w.deleteLater()
         a = self.analise
-        if a is None:
+        if a is None:                                   # sem arquivo: só dá para escolher um
+            tela = QWidget()
+            lay = QVBoxLayout(tela)
+            lay.addStretch(1)
+            escolher = QPushButton("Escolher arquivo de registro…")
+            escolher.setMinimumHeight(42)
+            escolher.setStyleSheet(ESTILO_PRINCIPAL)
+            escolher.clicked.connect(self.escolher_arquivo)
+            lay.addWidget(escolher, 0, Qt.AlignCenter)
+            lay.addStretch(1)
+            self.abas.addTab(tela, "Parâmetros")
+            self.montando_abas = False
             return
         feito = chave in a.feitos
         self._atualizar_cabecalho()
@@ -546,13 +850,26 @@ class Janela(QMainWindow):
             self.abas.addTab(self._aba_resultados(feito), "Parâmetros")
         else:
             self.abas.addTab(self._aba_parametros(feito), "Parâmetros")
-        primeira_figura = self.abas.count()
+        if feito and chave == "rejeicao":
+            self.abas.addTab(AbaRevisao(self, *self.estado_revisao), "revisão dos batimentos")
+        primeira_figura = 1 if feito and chave == "rejeicao" else self.abas.count()
         if feito:
             for nome, fig in a.figuras[chave]:
+                if nome in OCULTAS_NA_TELA:
+                    continue
                 titulo = Path(nome).stem.replace("_", " ")
                 self.abas.addTab(PainelFigura(fig, self, titulo), titulo)
-        mostrar_figura = feito and a.figuras[chave] and not aba_parametros
-        self.abas.setCurrentIndex(primeira_figura if mostrar_figura else 0)
+        titulos = [self.abas.tabText(k) for k in range(self.abas.count())]
+        lembrada = self.aba_por_passo.get(chave)
+        if aba_parametros or not feito:
+            indice = 0                                    # depois de executar: o resultado
+        elif lembrada in titulos:
+            indice = titulos.index(lembrada)              # a aba que estava aberta neste passo
+        else:
+            indice = primeira_figura if primeira_figura < len(titulos) else 0
+        self.abas.setCurrentIndex(indice)
+        self.montando_abas = False
+        self._lembrar_aba(indice)
 
     def _aba_parametros(self, feito):
         a = self.analise
@@ -574,15 +891,19 @@ class Janela(QMainWindow):
         titulo.setStyleSheet("font-size:18px;font-weight:600")
         c.addWidget(titulo)
         if self.passo == "carregar":
-            botoes = QHBoxLayout()
-            for texto, acao in [("Abrir registro…", self.escolher_arquivo),
-                                ("Rodar tudo", lambda: self.rodar_ate("resultados"))]:
-                b = QPushButton(texto)
-                b.setMinimumHeight(34)
-                b.setStyleSheet(ESTILO_SECUNDARIO)
-                b.clicked.connect(acao)
-                botoes.addWidget(b)
-            c.addLayout(botoes)
+            # arquivo de trabalho: já vem o padrão, mas só é lido no Executar
+            c.addWidget(legenda("Arquivo"))
+            linha_arq = QHBoxLayout()
+            campo = QLineEdit(str(a.arquivo))
+            campo.setReadOnly(True)
+            campo.setToolTip(str(a.arquivo))
+            trocar = QPushButton("Escolher…")
+            trocar.setMinimumHeight(30)
+            trocar.setStyleSheet(ESTILO_SECUNDARIO)
+            trocar.clicked.connect(self.escolher_arquivo)
+            linha_arq.addWidget(campo, 1)
+            linha_arq.addWidget(trocar)
+            c.addLayout(linha_arq)
         c.addWidget(legenda("Parâmetros"))
         form = self._formulario()
         if not self.editores and self.passo != "carregar":
@@ -593,7 +914,19 @@ class Janela(QMainWindow):
         rodar.setMinimumHeight(42)
         rodar.setStyleSheet(ESTILO_PRINCIPAL)
         rodar.clicked.connect(lambda: self.rodar_ate(self.passo, refazer=True))
-        c.addWidget(rodar)
+        if self.passo == "carregar":
+            rodar.setToolTip("Lê o arquivo escolhido, com o tipo e os canais acima")
+            linha_bot = QHBoxLayout()
+            linha_bot.addWidget(rodar, 2)
+            tudo = QPushButton("Rodar tudo")
+            tudo.setMinimumHeight(42)
+            tudo.setStyleSheet(ESTILO_SECUNDARIO)
+            tudo.setToolTip("Carrega e roda todos os passos, até os resultados")
+            tudo.clicked.connect(lambda: self.rodar_ate("resultados"))
+            linha_bot.addWidget(tudo, 1)
+            c.addLayout(linha_bot)
+        else:
+            c.addWidget(rodar)
         if METODOS.get(self.passo):
             c.addWidget(legenda("Métodos usados (fixos)"))
             metodos = QLabel("".join(f"<p style='margin:0 0 6px 0'>• {html.escape(m)}</p>"
@@ -601,25 +934,58 @@ class Janela(QMainWindow):
             metodos.setWordWrap(True)
             metodos.setStyleSheet(f"color:{ESCURO};font-size:12px")
             c.addWidget(metodos)
-        if feito and a.alertas[self.passo]:
-            alerta = QLabel("\n".join(a.alertas[self.passo]))
-            alerta.setWordWrap(True)
-            alerta.setStyleSheet("background:#fff4e5;color:#7c3d00;border-radius:6px;padding:8px")
-            c.addWidget(alerta)
+        if feito:
+            # algo a fazer (laranja) e achados nos dados (azul)
+            for textos, estilo in [(a.acoes[self.passo], "background:#fff4e5;color:#7c3d00"),
+                                   (a.avisos[self.passo], "background:#e8f0fe;color:#1e3a8a")]:
+                if textos:
+                    caixa = QLabel("\n".join(textos))
+                    caixa.setWordWrap(True)
+                    caixa.setStyleSheet(estilo + ";border-radius:6px;padding:8px")
+                    c.addWidget(caixa)
         c.addStretch(1)
         lay.addWidget(rolagem)
         # coluna da direita: o registro do passo (o que ele calculou)
         direita = QVBoxLayout()
         direita.addWidget(legenda("Resultado do passo"))
         if feito:
-            direita.addWidget(caixa_registro(a.registro[self.passo], a.quadros[self.passo]), 1)
+            direita.addWidget(caixa_registro(a.registro[self.passo], a.quadros[self.passo]),
+                              1 if self.passo != "carregar" else 0)
+            if self.passo == "carregar":
+                direita.itemAt(direita.count() - 1).widget().setMaximumHeight(120)
         else:
-            aviso = QLabel("Este passo ainda não foi executado.")
+            aviso = QLabel("Este passo ainda não foi executado." if self.passo != "carregar" else
+                           "Arquivo ainda não carregado: confira a prévia e clique em Executar.")
             aviso.setStyleSheet(f"color:{CINZA};font-size:13px")
             direita.addWidget(aviso)
+        if self.passo == "carregar":
+            direita.addWidget(self._previa(a.arquivo), 1)
+        elif not feito:
             direita.addStretch(1)
         lay.addLayout(direita, 1)
         return aba
+
+    def _previa(self, caminho):
+        """Tabela com as primeiras linhas do arquivo (para conferir antes de carregar)."""
+        caixa = QWidget()
+        lay = QVBoxLayout(caixa)
+        lay.setContentsMargins(0, 8, 0, 0)
+        try:
+            cab, linhas, total = ler_previa(caminho)
+        except OSError as erro:
+            lay.addWidget(QLabel(f"Não foi possível ler o arquivo: {erro}"))
+            return caixa
+        lay.addWidget(legenda(f"Prévia do arquivo: primeiras {len(linhas)} linhas de {total}"))
+        n_col = max([len(cab or [])] + [len(lin) for lin in linhas])
+        tabela = QTableWidget(len(linhas), n_col)
+        tabela.setHorizontalHeaderLabels(cab if cab and len(cab) == n_col else [f"coluna {k + 1}" for k in range(n_col)])
+        tabela.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        for i, lin in enumerate(linhas):
+            for j, v in enumerate(lin):
+                tabela.setItem(i, j, QTableWidgetItem(v))
+        tabela.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        lay.addWidget(tabela, 1)
+        return caixa
 
     def _aba_resultados(self, feito):
         """Passo 11: onde salvar, o que vai ser salvo (por passo) e os parâmetros da sessão."""
