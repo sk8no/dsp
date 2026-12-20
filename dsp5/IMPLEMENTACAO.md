@@ -1,6 +1,6 @@
 # Implementação
 
-Este documento complementa o [`RELATORIO.md`](RELATORIO.md), que descreve a metodologia em prosa, sem citar código. Para cada passo, as funções aparecem na ordem em que o método `Analise._passo_<nome>` (em `analise.py`) as chama. O catálogo por tema, com os exercícios 1 a 4, está no [`../BIBLIOTECA.md`](../BIBLIOTECA.md).
+Este documento complementa o [`RELATORIO.md`](RELATORIO.md), que descreve a metodologia em prosa, sem citar código. A maior parte trata da Lista 2 (ECG, `analise.py`); a Lista 1 (exercícios 1 a 4, `lista1.py`) está no fim. Para cada passo, as funções aparecem na ordem em que o método `Analise._passo_<nome>` (em `analise.py`) as chama. O catálogo por tema, com os exercícios 1 a 4, está no [`../BIBLIOTECA.md`](../BIBLIOTECA.md).
 
 Notação:
 
@@ -246,12 +246,35 @@ Só um resumo no registro (quantas figuras, quadros e tabelas). A gravação é 
 
 ---
 
+## Lista 1 (`lista1.py`)
+
+Mesmo molde do `analise.py`: `Parametros` (dataclass), `PASSOS`, `METODOS`, `PASSO_DO_PARAMETRO`, `ROTULOS` e a classe **`Lista1`**, com os mesmos nomes do `Analise` (`rodar`, `alterar`, `invalidar_a_partir`, `estado`, `feitos`, `figuras`, `registro`…). Diferenças: **`Lista1.necessarios(passo)`** devolve só os passos do mesmo exercício (os exercícios são independentes), e não há arquivo de registro nem sessão. As funções vêm do `dsp_utils.py` (`du`); as figuras repetem as dos scripts originais.
+
+| Passo | Funções | Figuras |
+|---|---|---|
+| 1.1 Sinais e estatística | `Lista1._gerar_x` (`np.random.default_rng().uniform`), `du.media`, `du.variancia`, `du.desvio_padrao`; conferência com `np.mean`, `np.var` | `sinais_x1_x2.png` |
+| 1.2 Quantização | `du.quantizar` | `x1_quantizado.png` |
+| 1.3 Correlação | `du.correlacao`, `du.covariancia`, `du.coef_correlacao` (conferido com `np.corrcoef`), `du.atrasar` | `x1_atrasado.png` |
+| 1.4 Detecção da senoide | `du.autocorrelacao` (↳ `correlacao`, `atrasar`), `du.analisar_autocorrelacao` (↳ `media_movel`, `primeiro_lobulo`) | `autocorrelacao.png`, `autocorrelacao_duracoes.png`, `deteccao.png` |
+| 2.1 Convolução | `du.convolucao`; conferência com `np.convolve` | `x_h_y.png` |
+| 3.1 Sinal S | `math.gcd` (período da soma) | `senoides_continuas.png`, `sinal_S.png` |
+| 3.2 Espectro de S | `du.dft_amplitude` (↳ `correlacao_freq`), `np.fft.rfft` / `rfftfreq`, `du.dft_passo_a_passo` | `espectro_S.png`, `dft_<f>Hz.png` (via `Lista1._grafico_dft`) |
+| 3.3 Projeto do FIR | `du.projetar_fir_janela`, `du.resposta_frequencia` | `metodo_janela.png`, `resposta_fir.png` |
+| 3.4 Filtragem | `du.convolucao`, `du.dft_amplitude`, `du.resposta_frequencia` | `filtragem_tempo.png`, `espectros_S_y_H.png` |
+| 4.1 ECG e reamostragem | `np.loadtxt`, `fractions.Fraction` (razão L/M), `scipy.signal.resample_poly`, `du.espectro` | `ecg_original.png`, `ecg_reamostrado_janela.png`, `ecg_espectro_reamostragem.png` |
+| 4.2 Projeto do notch | `du.projetar_notch` (↳ `expandir`), `du.resposta_frequencia` (numerador ÷ denominador); conferência com `scipy.signal.freqz` | `polos_zeros.png`, `resposta_notch.png` |
+| 4.3 Filtragem do ECG | `du.filtro_iir`, `du.espectro` | `ecg_filtrado_tempo.png`, `ecg_espectro_final.png` |
+| 4.4 Notches extras | `du.projetar_notch`, `du.filtro_iir` em cascata | `ecg_notches_extras.png`, `ecg_corrigido.png` |
+
+Auxiliares: **`vetor`** (vetor numa linha, para o registro), **`dB`**.
+
 ## Interface (`interface.py`)
 
 | Classe | O que faz |
 |---|---|
-| `Janela` | janela principal: cabeçalho, menu, abas; chama `Analise.rodar`, `alterar`, `decidir_batimento` e `salvar`; grava a sessão ao fechar |
-| `DelegadoMenu` | desenha cada item do menu: ✓ ou ○ à esquerda, o selo "i" ou "!" depois do nome |
+| `Lista` | descritor de uma lista (passos, métodos, parâmetros, rótulos, `necessarios`, títulos de grupo); `LISTAS` tem a Lista 1 e a Lista 2 |
+| `Janela` | janela principal: seletor de lista, cabeçalho, menu, abas; chama `rodar`, `alterar`, `decidir_batimento` e `salvar` do objeto da lista atual (`Janela.analise` devolve o `Analise` ou o `Lista1`); grava a sessão do ECG ao fechar |
+| `DelegadoMenu` | desenha cada item do menu: ✓ ou ○ à esquerda, o selo "i" ou "!" depois do nome; os títulos de grupo e a linha fina antes da Ajuda |
 | `PainelFigura` | aba de uma figura: área com zoom e a barra do Matplotlib, com "⧉ Abrir em janela" |
 | `FiguraAjustada` | ajusta a figura à área (mantém as polegadas e muda o dpi) e faz o zoom pela rodinha |
 | `AbaRevisao` | revisão dos batimentos do passo 7 |

@@ -10,7 +10,7 @@ Notação (a mesma do `IMPLEMENTACAO.md`):
 • `função de biblioteca`: o que ela faz ali (ou a equivalente pronta usada para conferir).  
 &emsp;&emsp;↳ **`subfunção`**: função chamada por dentro da anterior.
 
-> **Histórico.** Os scripts dos exercícios 1 a 4 ficam como foram entregues e não vão ser corrigidos. As funções descritas aqui continuam valendo como referência e como base da biblioteca. O que pode ser desconsiderado são só as linhas marcadas como "Observação" e "Detalhe", que registram pequenos defeitos notados ao catalogar (variáveis globais, divisor, barra de 0 Hz). O exercício 5 (a interface) importa do `dsp_utils.py` apenas `espectro` e `resposta_frequencia` (com `correlacao_freq` por dentro).
+> **Histórico.** Os scripts dos exercícios 1 a 4 ficam como foram entregues e não vão ser corrigidos. As funções descritas aqui continuam valendo como referência e como base da biblioteca. O que pode ser desconsiderado são só as linhas marcadas como "Observação" e "Detalhe", que registram pequenos defeitos notados ao catalogar (variáveis globais, divisor, barra de 0 Hz). As funções que só existiam dentro do `dsp1.py` e o projeto do FIR do `dsp3.py` foram copiados para o `dsp_utils.py`, com parâmetros no lugar das variáveis globais. Essa é a versão que a interface usa: na **Lista 1** (`dsp5/lista1.py`) cada exercício virou passos com parâmetros, e os números conferem com os dos scripts. A Lista 2 (ECG) usa do `dsp_utils.py` só `espectro` e `resposta_frequencia`.
 
 "Na unha" quer dizer que a conta foi escrita com laços explícitos, sem a função pronta da biblioteca, para mostrar o que acontece por dentro. Nesses casos, a equivalente pronta aparece como **≈ `função`**.
 
@@ -18,7 +18,8 @@ Notação (a mesma do `IMPLEMENTACAO.md`):
 
 | Arquivo | Conteúdo |
 |---|---|
-| `dsp_utils.py` (raiz) | funções reaproveitadas entre exercícios: convolução, DFT, resposta em frequência, FFT normalizada, notch e filtro IIR |
+| `dsp_utils.py` (raiz) | funções reaproveitadas entre exercícios: convolução, DFT, resposta em frequência, FFT normalizada, notch e filtro IIR; e, copiadas depois, as do exercício 1, a DFT passo a passo e o `projetar_fir_janela` |
+| `dsp5/lista1.py` | os exercícios 1 a 4 em passos com parâmetros, para a Lista 1 da interface |
 | `dsp1.py` | estatística, correlação, autocorrelação, quantização, extração de uma senoide no ruído |
 | `dsp2.py` | convolução |
 | `dsp3.py` | DFT passo a passo, projeto de FIR pelo método da janela, filtragem |

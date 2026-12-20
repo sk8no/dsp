@@ -1,8 +1,14 @@
-"""Interface gráfica da análise de ECG (PySide6 + figuras do matplotlib).
+"""Interface gráfica: Lista 1 (exercícios 1 a 4) e Lista 2 (ECG) (PySide6 + figuras do matplotlib).
+
+Duas listas de passos, escolhidas no topo da barra lateral: a Lista 1 (``lista1.py``) e a
+Lista 2 (``analise.py``). Cada uma é descrita por um ``Lista`` (passos, métodos, parâmetros);
+os dois objetos de análise têm os mesmos nomes, então o resto da interface é o mesmo.
 
 Layout:
-- cabeçalho: arquivo de trabalho e, depois que o passo roda, os parâmetros dele;
-- barra lateral: os 12 passos de ``analise.py``, com ✓ verde (rodou) ou ○ (não rodou) à
+- cabeçalho: na Lista 2, o arquivo de trabalho; na Lista 1, o nome da lista; depois que o
+    passo roda, os parâmetros dele;
+- barra lateral: seletor Lista 1 | Lista 2; na Lista 2, os 12 passos de ``analise.py``
+    (na Lista 1, os 13 passos agrupados por exercício), com ✓ verde (rodou) ou ○ (não rodou) à
     esquerda e, depois do nome, o selo "i" azul (aviso: achado nos dados) ou "!" laranja
     (ação: algo para o usuário fazer); no fim, depois de uma linha fina, a Ajuda;
 - abas do passo:
@@ -41,7 +47,7 @@ from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, QUrl  # noqa: E402
 from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QPainter,  # noqa: E402
                            QPixmap, QTextImageFormat)
 from PySide6.QtWidgets import (  # noqa: E402
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
+    QAbstractItemView, QButtonGroup, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
     QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabWidget, QTextBrowser, QTreeWidget,
@@ -49,6 +55,7 @@ from PySide6.QtWidgets import (  # noqa: E402
 )
 
 from analise import CHAVES, METODOS, PASSO_DO_PARAMETRO, PASSOS, TIPOS_REGISTRO, Analise, Parametros  # noqa: E402
+import lista1  # noqa: E402
 
 AZUL, ESCURO, CINZA = "#1d4ed8", "#1f2933", "#52606d"
 ESTILO_PRINCIPAL = (f"QPushButton{{background:{AZUL};color:white;border:0;border-radius:6px;"
@@ -85,11 +92,46 @@ AVISO_RELATORIO = ("Relatório de exemplo: feito com o registro do professor (EC
                    "padrão. Os números e as figuras são os dessa análise; não mudam com o registro, os "
                    "parâmetros ou as decisões desta sessão.")
 SEPARADOR = Qt.UserRole + 2                  # item do menu que só desenha uma linha fina
+GRUPO = Qt.UserRole + 3                      # título de grupo no menu (Lista 1: um por exercício)
 LARGURA_IMAGEM = 1000                        # px: figuras maiores (salvas a 150 dpi) são reduzidas
 
 
 def rotulo_passo(chave):
     return dict(PASSOS)[chave].split(maxsplit=1)[1]
+
+
+class Lista:
+    """O que a interface precisa saber de uma lista de passos (Lista 1 ou Lista 2).
+
+    A Lista 2 é o ECG (``analise.py``); a Lista 1 são os exercícios 1 a 4 (``lista1.py``).
+    Os dois objetos de análise têm os mesmos nomes (rodar, alterar, feitos, figuras,
+    registro...), então o resto da interface trata os dois do mesmo jeito.
+    """
+
+    def __init__(self, nome, passos, metodos, passo_do_parametro, rotulos, parametros, necessarios, grupos=None):
+        self.nome = nome
+        self.passos = passos                      # [(chave, rótulo no menu)]
+        self.chaves = [c for c, _ in passos]
+        self.metodos = metodos
+        self.passo_do_parametro = passo_do_parametro
+        self.rotulos = rotulos
+        self.parametros = parametros              # a dataclass dos parâmetros
+        self.necessarios = necessarios            # passo -> passos que precisam rodar antes (inclusive ele)
+        self.grupos = grupos or {}                # chave -> título de grupo mostrado antes dela no menu
+
+    def rotulo(self, chave):
+        return dict(self.passos)[chave].split(maxsplit=1)[1]
+
+
+LISTAS = {
+    "lista2": Lista("Lista 2", PASSOS, METODOS, PASSO_DO_PARAMETRO, ROTULOS, Parametros,
+                    lambda passo: CHAVES[:CHAVES.index(passo) + 1]),
+    "lista1": Lista("Lista 1", [(c, r) for c, r, _ in lista1.PASSOS], lista1.METODOS, lista1.PASSO_DO_PARAMETRO,
+                    lista1.ROTULOS, lista1.Parametros, lista1.Lista1.necessarios,
+                    {next(c for c, _, e in lista1.PASSOS if e == ex): titulo   # 1º passo de cada exercício
+                     for ex, titulo in lista1.GRUPOS.items()}),
+}
+NOMES_LISTAS = {"lista1": "Lista 1 – exercícios 1 a 4", "lista2": "Lista 2 – ECG"}
 
 
 def texto_valor(valor):
@@ -111,6 +153,16 @@ class DelegadoMenu(QStyledItemDelegate):
     """Desenha o item do menu e, logo depois do texto, o selo de aviso ou de ação."""
 
     def paint(self, pintor, opcao, indice):
+        if indice.data(GRUPO):                           # título do exercício (não clicável)
+            pintor.save()
+            f = QFont(opcao.font)
+            f.setBold(True)
+            f.setPointSize(max(f.pointSize() - 1, 8))
+            pintor.setFont(f)
+            pintor.setPen(QColor("#9aa5b1"))
+            pintor.drawText(opcao.rect.adjusted(10, 0, 0, 0), Qt.AlignLeft | Qt.AlignVCenter, indice.data(GRUPO))
+            pintor.restore()
+            return
         if indice.data(SEPARADOR):                       # linha fina entre os passos e a Ajuda
             pintor.save()
             pintor.setPen(QColor("#3e4c59"))
@@ -657,8 +709,12 @@ class VisorDocumento(QTextBrowser):
 class Janela(QMainWindow):
     def __init__(self, arquivo=None):
         super().__init__()
-        self.setWindowTitle("Análise de ECG")
-        self.analise = None
+        self.setWindowTitle("Processamento de Sinais")
+        self.ecg = None                           # Lista 2: a análise do registro de ECG (Analise)
+        self.l1 = lista1.Lista1()                 # Lista 1: exercícios 1 a 4 (sem arquivo nem sessão)
+        self.l1.eco = False
+        self.lista_atual = "lista2"
+        self.passo_por_lista = {"lista1": lista1.CHAVES[0], "lista2": "carregar"}   # volta onde estava
         self.passo = "carregar"
         self.editores = {}
         self.janelas_soltas = []                  # cópias abertas em janela separada
@@ -676,30 +732,41 @@ class Janela(QMainWindow):
         corpo = QHBoxLayout()
         corpo.setSpacing(0)
         raiz.addLayout(corpo, 1)
+        barra = QWidget()                         # barra lateral: seletor de lista + menu de passos
+        barra.setFixedWidth(240)
+        barra.setStyleSheet(f"background:{ESCURO}")
+        lay_barra = QVBoxLayout(barra)
+        lay_barra.setContentsMargins(8, 10, 8, 0)
+        lay_barra.setSpacing(4)
+        seletor = QHBoxLayout()
+        seletor.setSpacing(4)
+        self.botoes_lista = QButtonGroup(self)
+        for chave_l in ("lista1", "lista2"):
+            b = QPushButton(LISTAS[chave_l].nome)
+            b.setCheckable(True)
+            b.setChecked(chave_l == self.lista_atual)
+            b.setMinimumHeight(28)
+            b.setToolTip(NOMES_LISTAS[chave_l])
+            b.setStyleSheet("QPushButton{background:#323f4b;color:#cbd2d9;border:0;border-radius:6px;font-weight:600}"
+                            f"QPushButton:checked{{background:{AZUL};color:white}}")
+            b.clicked.connect(lambda _, c=chave_l: self.trocar_lista(c))
+            self.botoes_lista.addButton(b)
+            seletor.addWidget(b)
+        lay_barra.addLayout(seletor)
         self.menu = QListWidget()
-        self.menu.setFixedWidth(240)
         self.menu.setIconSize(QSize(22, 22))
         self.menu.setItemDelegate(DelegadoMenu(self.menu))
         self.menu.setStyleSheet(
-            f"QListWidget{{background:{ESCURO};color:#e4e7eb;border:0;padding:10px 6px;font-size:13px}}"
-            "QListWidget::item{padding:8px 6px;border-radius:6px}"
+            f"QListWidget{{background:{ESCURO};color:#e4e7eb;border:0;padding:4px 0px;font-size:13px}}"
+            "QListWidget::item{padding:1px 6px;border-radius:6px}"
             f"QListWidget::item:selected{{background:{AZUL};color:white}}"
             "QListWidget::item:hover:!selected{background:#323f4b}")
-        for chave, rotulo in PASSOS:
-            item = QListWidgetItem(rotulo)
-            item.setData(Qt.UserRole, chave)
-            self.menu.addItem(item)
-        linha = QListWidgetItem("")                       # separa a Ajuda dos passos (sem número)
-        linha.setFlags(Qt.NoItemFlags)
-        linha.setData(SEPARADOR, True)
-        linha.setSizeHint(QSize(10, 9))
-        self.menu.addItem(linha)
-        ajuda = QListWidgetItem("Ajuda")
-        ajuda.setData(Qt.UserRole, AJUDA)
-        ajuda.setIcon(icone_ajuda())
-        self.menu.addItem(ajuda)
+        self.menu.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.menu.setTextElideMode(Qt.ElideRight)         # rótulo comprido termina em "…"
         self.menu.currentRowChanged.connect(self._item_menu)
-        corpo.addWidget(self.menu)
+        self._montar_menu()
+        lay_barra.addWidget(self.menu, 1)
+        corpo.addWidget(barra)
         self.abas = QTabWidget()
         self.abas.setDocumentMode(True)
         self.aba_por_passo = {}                   # última aba aberta em cada passo (volta nela)
@@ -715,13 +782,83 @@ class Janela(QMainWindow):
         self.menu.setCurrentRow(0)
         self.escolher_passo("carregar")
 
+    # ------------------------------------------------------------------ listas
+    @property
+    def L(self):
+        """Descritor da lista mostrada (passos, métodos, parâmetros)."""
+        return LISTAS[self.lista_atual]
+
+    @property
+    def analise(self):
+        """O objeto de análise da lista mostrada: Analise (Lista 2) ou Lista1."""
+        return self.ecg if self.lista_atual == "lista2" else self.l1
+
+    @analise.setter
+    def analise(self, valor):                     # só a Lista 2 troca de objeto (outro arquivo)
+        self.ecg = valor
+
+    def _montar_menu(self):
+        """Itens do menu da lista atual: títulos de grupo, passos, linha fina e Ajuda."""
+        self.menu.blockSignals(True)
+        self.menu.clear()
+        for chave, rotulo in self.L.passos:
+            if chave in self.L.grupos:
+                titulo = QListWidgetItem("")
+                titulo.setFlags(Qt.NoItemFlags)
+                titulo.setData(GRUPO, self.L.grupos[chave])
+                titulo.setSizeHint(QSize(10, 20))
+                self.menu.addItem(titulo)
+            item = QListWidgetItem(rotulo)
+            item.setData(Qt.UserRole, chave)
+            self.menu.addItem(item)
+        linha = QListWidgetItem("")                       # separa a Ajuda dos passos (sem número)
+        linha.setFlags(Qt.NoItemFlags)
+        linha.setData(SEPARADOR, True)
+        linha.setSizeHint(QSize(10, 9))
+        self.menu.addItem(linha)
+        ajuda = QListWidgetItem("Ajuda")
+        ajuda.setData(Qt.UserRole, AJUDA)
+        ajuda.setIcon(icone_ajuda())
+        self.menu.addItem(ajuda)
+        self.menu.blockSignals(False)
+        self._atualizar_menu()
+
+    def _linha_do_passo(self, chave):
+        for i in range(self.menu.count()):
+            if self.menu.item(i).data(Qt.UserRole) == chave:
+                return i
+        return -1
+
+    def selecionar(self, chave, lista=None):
+        """Mostra um passo (trocando de lista, se for preciso), como um clique no menu."""
+        if lista and lista != self.lista_atual:
+            self.trocar_lista(lista, mostrar=False)
+        linha = self._linha_do_passo(chave)
+        if self.menu.currentRow() != linha:
+            self.menu.setCurrentRow(linha)               # chama escolher_passo
+        else:
+            self.escolher_passo(chave)
+
+    def trocar_lista(self, lista, mostrar=True):
+        if lista == self.lista_atual:
+            return
+        if self.editores and self._aplicar_parametros():   # não perde o que foi editado
+            self._atualizar_menu()
+        self.editores = {}
+        self.lista_atual = lista
+        for b in self.botoes_lista.buttons():
+            b.setChecked(b.text() == self.L.nome)
+        self._montar_menu()
+        if mostrar:
+            self.selecionar(self.passo_por_lista[lista])
+
     # ------------------------------------------------------------------ cabeçalho
     def _montar_cabecalho(self):
         cab = QFrame()
         cab.setStyleSheet("QFrame{background:white;border-bottom:1px solid #d5dae1}")
         lay = QHBoxLayout(cab)
         lay.setContentsMargins(16, 8, 16, 8)
-        titulo = QLabel("Análise de ECG")
+        titulo = QLabel("Processamento de Sinais")
         titulo.setStyleSheet("font-weight:700;font-size:15px;border:0")
         lay.addWidget(titulo)
         caixa = QFrame()
@@ -740,6 +877,13 @@ class Janela(QMainWindow):
 
     def _atualizar_cabecalho(self):
         a = self.analise
+        if self.lista_atual == "lista1":
+            self.rotulo_arquivo.setText(NOMES_LISTAS["lista1"])
+            self.rotulo_arquivo.setToolTip("")
+            self.rotulo_info.setText("  ·  ".join(self._parametros_texto(self.passo))
+                                     if self.passo in a.feitos else "")
+            self.setWindowTitle("Processamento de Sinais – Lista 1")
+            return
         if a is None:
             return
         self.rotulo_arquivo.setText(a.arquivo.name + ("" if "carregar" in a.feitos else "  (não carregado)"))
@@ -750,13 +894,14 @@ class Janela(QMainWindow):
                 info = f"{a.r['fs']:.0f} Hz · {len(a.r['t']) / a.r['fs']:.0f} s · "
             info += "  ·  ".join(self._parametros_texto(self.passo))
         self.rotulo_info.setText(info)
-        self.setWindowTitle(f"Análise de ECG – {a.arquivo.name}")
+        self.setWindowTitle(f"Processamento de Sinais – Lista 2 – {a.arquivo.name}")
 
     # ------------------------------------------------------------------ janelas soltas
     def _parametros_texto(self, passo):
         """'Nome = valor' de cada parâmetro do passo (cabeçalho e título das janelas soltas)."""
-        return [f"{ROTULOS[n]} = {texto_valor(getattr(self.analise.p, n))}"
-                for n in (c.name for c in fields(Parametros)) if PASSO_DO_PARAMETRO.get(n) == passo]
+        L = self.L
+        return [f"{L.rotulos.get(n, n)} = {texto_valor(getattr(self.analise.p, n))}"
+                for n in (c.name for c in fields(L.parametros)) if L.passo_do_parametro.get(n) == passo]
 
     def abrir_em_janela(self, fig, titulo):
         """Cópia congelada da figura numa janela própria: rodar o passo de novo não a muda."""
@@ -764,7 +909,7 @@ class Janela(QMainWindow):
         params = self._parametros_texto(self.passo)
         solta = QWidget()
         solta.setAttribute(Qt.WA_DeleteOnClose)
-        solta.setWindowTitle(" – ".join([rotulo_passo(self.passo), titulo] + (["; ".join(params)] if params else [])))
+        solta.setWindowTitle(" – ".join([self.L.rotulo(self.passo), titulo] + (["; ".join(params)] if params else [])))
         lay = QVBoxLayout(solta)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(PainelFigura(copia))
@@ -811,8 +956,8 @@ class Janela(QMainWindow):
         QMessageBox.information(self, "Resultados salvos", f"Salvos em:\n{self.pasta_saida}")
 
     def closeEvent(self, evento):
-        if self.analise is not None:
-            self.analise.salvar_sessao()            # descrição, parâmetros e decisões voltam na próxima vez
+        if self.ecg is not None:
+            self.ecg.salvar_sessao()                # descrição, parâmetros e decisões voltam na próxima vez
         for solta in list(self.janelas_soltas):
             solta.close()
         super().closeEvent(evento)
@@ -834,10 +979,11 @@ class Janela(QMainWindow):
         if refazer and passo in self.analise.feitos:
             self.analise.invalidar_a_partir(passo)
         try:
-            for chave, rotulo in PASSOS[:CHAVES.index(passo) + 1]:
+            rotulos = dict(self.L.passos)
+            for chave in self.L.necessarios(passo):
                 if chave in self.analise.feitos:
                     continue
-                self._ocupado(True, f"Rodando: {rotulo.strip()}…")
+                self._ocupado(True, f"Rodando: {rotulos[chave].strip()}…")
                 try:
                     self.analise.rodar(chave)
                 finally:
@@ -885,10 +1031,18 @@ class Janela(QMainWindow):
                         raise ValueError("use dois números separados por ';' (ex.: 180; 190)")
                 elif tipo == "int":
                     valor = int(editor.text())
+                elif tipo == "texto":
+                    valor = editor.text().strip()
+                elif tipo == "lista":
+                    valor = [float(v.replace(",", ".")) for v in editor.text().split(";") if v.strip()]
+                    valor = [int(v) if v.is_integer() and all(isinstance(x, int) for x in atual) else v
+                             for v in valor]
+                    if not valor:
+                        raise ValueError("escreva pelo menos um número (separe com ';')")
                 else:
                     valor = float(editor.text().replace(",", "."))
             except ValueError as erro:
-                QMessageBox.warning(self, "Parâmetro inválido", f"{ROTULOS.get(nome, nome)}: {erro}")
+                QMessageBox.warning(self, "Parâmetro inválido", f"{self.L.rotulos.get(nome, nome)}: {erro}")
                 return False
             if valor != atual:
                 novos[nome] = valor
@@ -902,9 +1056,10 @@ class Janela(QMainWindow):
         form.setRowWrapPolicy(QFormLayout.WrapAllRows)
         self.editores = {}
         p = self.analise.p
-        for campo in fields(Parametros):
+        L = self.L
+        for campo in fields(L.parametros):
             nome = campo.name
-            if PASSO_DO_PARAMETRO.get(nome) != self.passo:
+            if L.passo_do_parametro.get(nome) != self.passo:
                 continue
             valor = getattr(p, nome)
             if nome == "tipo_registro":
@@ -938,12 +1093,14 @@ class Janela(QMainWindow):
                 self.editores[nome] = ("rede", combo)
                 form.addRow(ROTULOS[nome], combo)
             else:
-                tipo = "tupla" if isinstance(valor, tuple) else "int" if isinstance(valor, int) else "float"
-                texto = "; ".join(texto_valor(v) for v in valor) if tipo == "tupla" else texto_valor(valor)
+                tipo = ("tupla" if isinstance(valor, tuple) else "lista" if isinstance(valor, list) else
+                        "texto" if isinstance(valor, str) else "int" if isinstance(valor, int) else "float")
+                texto = ("; ".join(texto_valor(v) for v in valor) if tipo in ("tupla", "lista") else
+                         valor if tipo == "texto" else texto_valor(valor))
                 editor = QLineEdit(texto)
-                editor.setMaximumWidth(260)
+                editor.setMaximumWidth(400 if tipo in ("lista", "texto") else 260)
                 self.editores[nome] = (tipo, editor)
-                form.addRow(ROTULOS.get(nome, nome), editor)
+                form.addRow(L.rotulos.get(nome, nome), editor)
         if self.passo == "carregar":
             # Descrição livre da amostra: não muda nenhum cálculo, vai para a sessão e os resultados
             descricao = QPlainTextEdit(self.analise.descricao)
@@ -989,9 +1146,7 @@ class Janela(QMainWindow):
         return tela
 
     def _ir_para_relatorio(self):
-        linha = CHAVES.index("resultados")
-        if self.menu.currentRow() != linha:
-            self.menu.setCurrentRow(linha)
+        self.selecionar("resultados", "lista2")
         titulos = [self.abas.tabText(k) for k in range(self.abas.count())]
         if "Relatório" in titulos:
             self.abas.setCurrentIndex(titulos.index("Relatório"))
@@ -1008,7 +1163,7 @@ class Janela(QMainWindow):
             if arquivo.resolve() == alvo:
                 if self.passo != AJUDA:                      # link vindo do relatório (passo 12)
                     self.aba_por_passo[AJUDA] = DOCUMENTOS[k][0]
-                    QTimer.singleShot(0, lambda: self.menu.setCurrentRow(self.menu.count() - 1))
+                    QTimer.singleShot(0, lambda: self.selecionar(AJUDA))
                 else:
                     self.abas.setCurrentIndex(k)
                 return True
@@ -1023,6 +1178,7 @@ class Janela(QMainWindow):
             self._atualizar_menu()
         self.editores = {}       # os campos antigos vão ser apagados junto com as abas
         self.passo = chave
+        self.passo_por_lista[self.lista_atual] = chave
         self.montando_abas = True
         while self.abas.count():                          # apaga as abas antigas (e seus canvas)
             w = self.abas.widget(0)
@@ -1030,6 +1186,7 @@ class Janela(QMainWindow):
             w.deleteLater()
         a = self.analise
         if chave == AJUDA:
+            self._atualizar_cabecalho()
             self.rotulo_info.setText("")                 # a Ajuda não tem parâmetros
             self._montar_ajuda()
             lembrada = self.aba_por_passo.get(AJUDA)
@@ -1097,7 +1254,7 @@ class Janela(QMainWindow):
         rolagem.setWidget(coluna)
         c = QVBoxLayout(coluna)
         c.setSpacing(10)
-        titulo = QLabel(rotulo_passo(self.passo))
+        titulo = QLabel(self.L.rotulo(self.passo))
         titulo.setStyleSheet("font-size:18px;font-weight:600")
         c.addWidget(titulo)
         if self.passo == "carregar":
@@ -1137,10 +1294,10 @@ class Janela(QMainWindow):
             c.addLayout(linha_bot)
         else:
             c.addWidget(rodar)
-        if METODOS.get(self.passo):
+        if self.L.metodos.get(self.passo):
             c.addWidget(legenda("Métodos usados (fixos)"))
             metodos = QLabel("".join(f"<p style='margin:0 0 6px 0'>• {html.escape(m)}</p>"
-                                     for m in METODOS[self.passo]))
+                                     for m in self.L.metodos[self.passo]))
             metodos.setWordWrap(True)
             metodos.setStyleSheet(f"color:{ESCURO};font-size:12px")
             c.addWidget(metodos)
@@ -1275,10 +1432,14 @@ class Janela(QMainWindow):
         return aba
 
     def _atualizar_menu(self):
-        for i, chave in enumerate(CHAVES):
+        for i in range(self.menu.count()):
+            item = self.menu.item(i)
+            chave = item.data(Qt.UserRole)
+            if chave not in self.L.chaves:              # títulos, linha fina e Ajuda
+                continue
             estado = self.analise.estado(chave) if self.analise else "nao_rodado"
-            self.menu.item(i).setIcon(icone_estado(estado))
-            self.menu.item(i).setData(PAPEL_SELO, estado if estado in SELOS else None)
+            item.setIcon(icone_estado(estado))
+            item.setData(PAPEL_SELO, estado if estado in SELOS else None)
 
 
 def main():

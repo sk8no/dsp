@@ -4,7 +4,30 @@ from pathlib import Path
 
 from scipy import signal
 
-from dsp_utils import resposta_frequencia
+# ---------------- Funções na unha (histórico) ----------------
+# Antes importadas do dsp_utils.py. Lá elas passaram a usar NumPy/SciPy; aqui ficam
+# as versões originais, com laços explícitos, para o script rodar como foi entregue.
+
+# ---------------- Correlação com uma senoide de frequência f ----------------
+def correlacao_freq(x, fs, f):
+    # Correlaciona x com um cosseno e um seno de frequência f
+    # e junta os dois (Pitágoras), para não depender da fase.
+    C = 0.0
+    D = 0.0
+    for n in range(len(x)):
+        angulo = 2 * np.pi * f * n / fs
+        C = C + x[n] * np.cos(angulo)
+        D = D + x[n] * np.sin(angulo)
+    return (C ** 2 + D ** 2) ** 0.5
+
+# ---------------- Resposta em frequência de um filtro ----------------
+def resposta_frequencia(h, fs, freqs):
+    # Testa as frequências pedidas, sem normalizar:
+    # o resultado é o GANHO do filtro em cada frequência.
+    ganho = np.zeros(len(freqs))
+    for i in range(len(freqs)):
+        ganho[i] = correlacao_freq(h, fs, freqs[i])
+    return ganho
 
 # ---------------- Leitura do arquivo ----------------
 pasta = Path(__file__).parent              # pasta onde está o dsp4.py

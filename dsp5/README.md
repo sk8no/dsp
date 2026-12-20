@@ -1,6 +1,11 @@
-# Análise de ECG (exercício 5, agora projeto pessoal)
+# Processamento de Sinais: Lista 1 e análise de ECG (projeto pessoal)
 
-Programa que analisa um registro de ECG em 12 passos: inspeção da qualidade, remoção da rede elétrica, detecção e promediação dos batimentos (ECG de alta resolução), intervalos QRS, QT e QTc, e variabilidade da frequência cardíaca no tempo e na frequência. Pode ser usado pela **interface gráfica**, um passo por vez, ou pela **linha de comando**, tudo de uma vez.
+A interface tem duas listas, escolhidas no topo da barra lateral:
+
+- **Lista 1**: os exercícios 1 a 4 da disciplina (autocorrelação, convolução, filtro FIR e notch IIR), em passos com parâmetros (seção "Lista 1", mais abaixo).
+- **Lista 2**: a análise de ECG do exercício 5, descrita na maior parte deste documento.
+
+A Lista 2 analisa um registro de ECG em 12 passos: inspeção da qualidade, remoção da rede elétrica, detecção e promediação dos batimentos (ECG de alta resolução), intervalos QRS, QT e QTc, e variabilidade da frequência cardíaca no tempo e na frequência. Pode ser usado pela **interface gráfica**, um passo por vez, ou pela **linha de comando**, tudo de uma vez.
 
 O dado de exemplo é o `ECG_XYZ.txt` do professor: 5 minutos, três canais ortogonais X, Y e Z, 1000 amostras/s. O objetivo seguinte é ler o ECG da cinta Polar H10 (um canal).
 
@@ -58,7 +63,8 @@ Não rode os `item_x/utils.py` diretamente: são bibliotecas de funções, chama
 
 ### A janela
 
-- **Cabeçalho**: o arquivo de trabalho ("(não carregado)" até o passo 1 rodar) e, depois que um passo roda, os parâmetros usados nele.
+- **Seletor Lista 1 | Lista 2** no topo da barra lateral: troca os passos mostrados. Cada lista lembra o passo em que você estava, e os resultados de uma não se perdem ao ir para a outra.
+- **Cabeçalho**: na Lista 2, o arquivo de trabalho ("(não carregado)" até o passo 1 rodar) e, depois que um passo roda, os parâmetros usados nele.
 - **Barra lateral**: os 12 passos, na ordem de processamento. À esquerda de cada um, ✓ verde (já rodou) ou ○ (não rodou). Depois do nome, um selo quando há algo a notar:
   - **i** azul (aviso): um achado nos dados, só para informar (ex.: amostras saturadas, uma extrassístole).
   - **!** laranja (ação): algo para você fazer (ex.: batimentos sugeridos para rejeição esperando revisão).
@@ -119,6 +125,41 @@ A aba **Relatório** mostra o `RELATORIO.md`: o relatório de exemplo, feito com
 
 ---
 
+## Lista 1: exercícios 1 a 4
+
+Os exercícios da Lista 1 (enunciado `PDS_Homework202xA.pdf`) em 13 passos, agrupados por exercício. Funcionam como os da Lista 2: aba **Parâmetros** com **Executar**, uma aba por figura com zoom e "Abrir em janela", e o resultado formatado à direita. Os passos marcados com ✚ não eram pedidos no enunciado.
+
+| Passo | O que faz | Parâmetros |
+|---|---|---|
+| **1 Autocorrelação** | | |
+| 1.1 Sinais e estatística ✚ | x1 (senoide), x2 (ruído uniforme) e x = x1 + x2; média, variância e desvio padrão na unha, conferidos com o NumPy | frequência, pico a pico da senoide e do ruído, amostragem, duração (períodos), semente |
+| 1.2 Quantização ✚ | x1 quantizado e o erro (máximo Δ/2) | número de bits |
+| 1.3 Correlação ✚ | correlação, covariância e coeficiente de correlação de x1 com x1, x2, x, −x1 e 10·x1; exemplo de atraso | atraso de exemplo |
+| 1.4 Detecção da senoide | autocorrelação dos três sinais; detecção da senoide (período, amplitude, potências, SNR) para várias durações | média móvel, atrasos, durações testadas |
+| **2 Convolução** | | |
+| 2.1 Convolução | x(t), h(t) e y(t) = x * h, conferida com o `np.convolve` | decaimento de x, duração de x, coeficientes de h |
+| **3 Filtro FIR** | | |
+| 3.1 Sinal S | as três senoides, contínuo × amostrado | f1, f2, f3, amostragem, duração |
+| 3.2 Espectro de S | DFT na unha × FFT; DFT passo a passo em algumas frequências ✚ | amostras da DFT, frequências do passo a passo |
+| 3.3 Projeto do FIR | método da janela (Hamming), coeficientes, resposta em frequência, verificação da especificação | fim da banda de passagem, transição, atenuação mínima |
+| 3.4 Filtragem | saída do filtro; espectros de S e da saída sobrepostos à resposta do filtro | — |
+| **4 Notch IIR** | | |
+| 4.1 ECG e reamostragem | `ECGtest03.txt` (500 Hz), trecho inicial reamostrado para uma frequência múltipla da rede | arquivo, trecho, nova amostragem |
+| 4.2 Projeto do notch | polos e zeros, coeficientes, H(z), equação de diferenças, resposta em frequência | frequência do notch, largura de 3 dB |
+| 4.3 Filtragem do ECG | original × filtrado, no tempo e no espectro | — |
+| 4.4 Notches extras ✚ | outros notches em cascata (harmônicos) | frequências (separadas por ";") |
+
+Diferenças para a Lista 2:
+
+- Os exercícios são independentes: **Executar** num passo roda antes os passos que faltam *do mesmo exercício*, e mudar um parâmetro refaz só os passos seguintes daquele exercício.
+- Não há arquivo de registro, sessão nem passo de resultados. Os parâmetros voltam ao padrão quando o programa é aberto de novo. Para guardar uma figura, use o disquete da barra da figura.
+- Listas de números (coeficientes de h, durações, frequências) são escritas separadas por ";".
+- O `ECGtest03.txt` fica na pasta `DSP` (raiz do repositório). Outro arquivo pode ser indicado pelo nome (relativo à pasta `DSP`) ou pelo caminho completo.
+
+Os scripts originais dos exercícios (`dsp1.py` a `dsp4.py`) não mudaram e continuam rodando sozinhos. A Lista 1 usa as mesmas contas, a partir das funções do `dsp_utils.py`, e os números conferem com os dos scripts.
+
+---
+
 ## Sessão
 
 Ao lado do arquivo de dados fica um arquivo de sessão com o mesmo nome: `ECG_XYZ.txt` → `ECG_XYZ.sessao.json`. Ele guarda a descrição, os parâmetros e as decisões manuais da revisão. É gravado ao fechar a interface e ao salvar os resultados (também pelo `main.py`). Abrir o mesmo registro de novo devolve tudo como estava, e o `main.py` também usa a sessão. Para voltar aos valores padrão, apague o arquivo de sessão.
@@ -149,8 +190,9 @@ As tabelas CSV usam ponto decimal; os quadros de verificação usam vírgula (s�
 | Arquivo | Conteúdo |
 |---|---|
 | `analise.py` | o núcleo: `Parametros` (tudo o que pode ser escolhido), `Analise` (um método por passo, invalidação, sessão, decisões manuais, gravação), `PASSOS`, `METODOS` (os métodos fixos que a interface mostra) e `TIPOS_REGISTRO` |
-| `interface.py` | só mostra e chama o `analise.py` (PySide6 com as figuras do Matplotlib dentro das abas) |
-| `main.py` | roda tudo sem interface |
+| `interface.py` | só mostra e chama o `analise.py` e o `lista1.py` (PySide6 com as figuras do Matplotlib dentro das abas) |
+| `main.py` | roda tudo sem interface (Lista 2) |
+| `lista1.py` | a Lista 1: `Parametros` e `Lista1` (um método por passo), no mesmo molde do `analise.py` |
 | `item_a/utils.py` | leitura, qualidade, rede (LMS), interpolação |
 | `item_b/utils.py` | detecção, enquadramento, alinhamento, rejeição, promediação, ruído, vetor magnitude |
 | `item_c/utils.py` | instantes, intervalos RR, classificação dos batimentos |
@@ -158,7 +200,7 @@ As tabelas CSV usam ponto decimal; os quadros de verificação usam vírgula (s�
 | `item_e/utils.py` | média móvel do RR e estatísticas |
 | `item_f/utils.py` | seleção M ± 2σ |
 | `item_g/utils.py` | reamostragem do RR e espectros |
-| `../dsp_utils.py` | funções dos exercícios anteriores; aqui são usadas `espectro` e `resposta_frequencia` |
+| `../dsp_utils.py` | funções dos exercícios 1 a 4 (na unha); a Lista 1 usa quase todas, a Lista 2 usa `espectro` e `resposta_frequencia` |
 
 As funções trazem as decisões de projeto nas docstrings, e as contas compactas têm um comentário com o laço equivalente.
 
