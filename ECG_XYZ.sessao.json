@@ -1,7 +1,8 @@
 {
   "arquivo": "ECG_XYZ.txt",
-  "descricao": "descricao",
+  "descricao": "sample",
   "parametros": {
+    "tipo_registro": "ecg_3_canais",
     "canais": [
       "X",
       "Y",
@@ -21,7 +22,6 @@
     "janela_antes": 0.25,
     "janela_depois": 0.45,
     "fator_rms": 2.5,
-    "rejeitado_mostrado": 1,
     "fs_rr": 4.0,
     "duracao_pedaco_welch": 128,
     "ordem_ar": 24

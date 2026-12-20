@@ -1,19 +1,24 @@
 """Interface gráfica da análise de ECG (PySide6 + figuras do matplotlib).
 
 Layout:
-- cabeçalho: arquivo de trabalho (nome, fs, duração, canais) e a descrição;
-- barra lateral: os 11 passos de ``analise.py``, com ✓ feito, ! com alerta, ○ pendente;
+- cabeçalho: arquivo de trabalho e, depois que o passo roda, os parâmetros dele;
+- barra lateral: os 12 passos de ``analise.py``, com ✓ verde (rodou) ou ○ (não rodou) à
+    esquerda e, depois do nome, o selo "i" azul (aviso: achado nos dados) ou "!" laranja
+    (ação: algo para o usuário fazer); no fim, depois de uma linha fina, a Ajuda;
 - abas do passo:
     "Parâmetros" (sempre a primeira): à esquerda os campos, o botão Executar, os alertas e
         os métodos fixos do passo; à direita o resultado (registro formatado e os quadros
-        de verificação). No passo 1 ficam "Abrir registro…" e "Rodar tudo"; no 11, o que
-        vai ser salvo e "Salvar resultados";
+        de verificação). No passo 1 ficam a escolha do arquivo, a prévia e "Rodar tudo";
+        no 7, também a aba de revisão dos batimentos; no 12, o que vai ser salvo,
+        "Salvar resultados" e a aba Relatório (o RELATORIO.md, exemplo com o registro do
+        professor e os parâmetros padrão);
     uma aba por figura: a rodinha do mouse amplia a figura inteira; embaixo, a barra do
-        matplotlib com "Abrir em janela" (cópia congelada, para comparar parâmetros).
-O cabeçalho mostra o nome do arquivo e, depois que o passo roda, os parâmetros dele.
+        matplotlib com "Abrir em janela" (cópia congelada, para comparar parâmetros);
+- Ajuda: uma aba por documento (.md) do projeto: como usar, implementação, biblioteca e
+    exercícios 1 a 4.
 
 Toda a análise está em ``analise.py``; aqui só se mostra e se chama. Rodar:
-    python interface.py              (abre o ECG_XYZ.txt desta pasta, se existir)
+    python interface.py              (sugere o ECG_XYZ.txt desta pasta; só carrega ao executar)
     python interface.py arquivo.txt
 Precisa de: pip install pyside6
 """
@@ -32,13 +37,15 @@ matplotlib.use("Agg")   # as figuras vão para dentro das abas; o pyplot não ab
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT  # noqa: E402
 from matplotlib.figure import Figure  # noqa: E402
-from PySide6.QtCore import QEvent, QRect, QSize, Qt  # noqa: E402
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap  # noqa: E402
+from PySide6.QtCore import QEvent, QRect, QSize, Qt, QTimer, QUrl  # noqa: E402
+from PySide6.QtGui import (QAction, QColor, QDesktopServices, QFont, QIcon, QImage, QPainter,  # noqa: E402
+                           QPixmap, QTextImageFormat)
 from PySide6.QtWidgets import (  # noqa: E402
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame,
     QHBoxLayout, QHeaderView, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
     QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QTableWidget, QTableWidgetItem,
-    QTabWidget, QTextBrowser, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget,
+    QStyle, QStyledItemDelegate, QStyleOptionViewItem, QTabWidget, QTextBrowser, QTreeWidget,
+    QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
 from analise import CHAVES, METODOS, PASSO_DO_PARAMETRO, PASSOS, TIPOS_REGISTRO, Analise, Parametros  # noqa: E402
@@ -63,6 +70,23 @@ ROTULOS = {
 OCULTAS_NA_TELA = {"item_b/rejeicao.png"}
 OPCOES_REDE = [("Automática", "auto"), ("50 Hz", 50), ("60 Hz", 60), ("Sem filtro", None)]
 
+# Item "Ajuda" no fim do menu: não é um passo da análise (não está em PASSOS), só mostra os documentos.
+AJUDA = "ajuda"
+PASTA = Path(__file__).resolve().parent
+DOCUMENTOS = [                               # (título da aba, arquivo)
+    ("Como usar", PASTA / "README.md"),
+    ("Implementação", PASTA / "IMPLEMENTACAO.md"),
+    ("Biblioteca", PASTA.parent / "BIBLIOTECA.md"),
+    ("Exercícios 1 a 4", PASTA.parent / "FUNCOES_EX1_A_4.md"),
+]
+# O relatório fica no passo 12 (Resultados), e não na Ajuda: é o exemplo do que a análise produz
+RELATORIO = PASTA / "RELATORIO.md"
+AVISO_RELATORIO = ("Relatório de exemplo: feito com o registro do professor (ECG_XYZ.txt) e os parâmetros "
+                   "padrão. Os números e as figuras são os dessa análise; não mudam com o registro, os "
+                   "parâmetros ou as decisões desta sessão.")
+SEPARADOR = Qt.UserRole + 2                  # item do menu que só desenha uma linha fina
+LARGURA_IMAGEM = 1000                        # px: figuras maiores (salvas a 150 dpi) são reduzidas
+
 
 def rotulo_passo(chave):
     return dict(PASSOS)[chave].split(maxsplit=1)[1]
@@ -76,14 +100,52 @@ def texto_valor(valor):
     return "sem filtro" if valor is None else str(valor)
 
 
-# Ícones do menu: (cor de fundo, símbolo, cor do símbolo)
-ICONES = {"feito": ("#3ebd93", "✓", ESCURO),       # rodou, nada a notar
-          "aviso": ("#3b82f6", "i", "white"),       # rodou; há um achado nos dados (só informa)
-          "acao": ("#f59e0b", "!", ESCURO)}         # rodou; há algo para o usuário fazer
+# Menu: à esquerda, ✓ verde (rodou) ou ○ (não rodou); depois do nome do passo, um selo:
+# "i" azul (achado nos dados, só informa) ou "!" laranja (algo para o usuário fazer).
+ICONES = {"feito": ("#3ebd93", "✓", ESCURO)}
+SELOS = {"aviso": ("#3b82f6", "i", "white"), "acao": ("#f59e0b", "!", ESCURO)}
+PAPEL_SELO = Qt.UserRole + 1
+
+
+class DelegadoMenu(QStyledItemDelegate):
+    """Desenha o item do menu e, logo depois do texto, o selo de aviso ou de ação."""
+
+    def paint(self, pintor, opcao, indice):
+        if indice.data(SEPARADOR):                       # linha fina entre os passos e a Ajuda
+            pintor.save()
+            pintor.setPen(QColor("#3e4c59"))
+            y = opcao.rect.center().y()
+            pintor.drawLine(opcao.rect.left() + 8, y, opcao.rect.right() - 8, y)
+            pintor.restore()
+            return
+        super().paint(pintor, opcao, indice)
+        selo = indice.data(PAPEL_SELO)
+        if selo not in SELOS:
+            return
+        opt = QStyleOptionViewItem(opcao)
+        self.initStyleOption(opt, indice)
+        caixa_texto = opt.widget.style().subElementRect(QStyle.SE_ItemViewItemText, opt, opt.widget)
+        x = caixa_texto.left() + opt.fontMetrics.horizontalAdvance(opt.text) + 8
+        y = caixa_texto.center().y() - 8
+        fundo, simbolo, cor = SELOS[selo]
+        pintor.save()
+        pintor.setRenderHint(QPainter.Antialiasing)
+        pintor.setPen(Qt.NoPen)
+        pintor.setBrush(QColor(fundo))
+        pintor.drawEllipse(x, y, 16, 16)
+        pintor.setPen(QColor(cor))
+        f = QFont(opt.font)
+        f.setBold(True)
+        f.setPointSize(8)
+        pintor.setFont(f)
+        pintor.drawText(QRect(x, y, 16, 16), Qt.AlignCenter, simbolo)
+        pintor.restore()
 
 
 def icone_estado(estado):
-    """Bolinha do menu: ✓ verde, i azul, ! laranja ou ○ vazada (não rodado)."""
+    """Bolinha à esquerda do menu: ✓ verde (rodou, com ou sem selo) ou ○ vazada (não rodado)."""
+    if estado in SELOS:
+        estado = "feito"
     pix = QPixmap(22, 22)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
@@ -516,6 +578,82 @@ class AbaRevisao(QWidget):
         self.canvas.draw_idle()
 
 
+def icone_ajuda():
+    """"?" numa bolinha cinza: o item Ajuda não tem estado (não roda)."""
+    pix = QPixmap(22, 22)
+    pix.fill(Qt.transparent)
+    p = QPainter(pix)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor("#7b8794"))
+    p.drawEllipse(2, 2, 18, 18)
+    p.setPen(QColor("white"))
+    f = QFont()
+    f.setBold(True)
+    f.setPointSize(9)
+    p.setFont(f)
+    p.drawText(QRect(2, 2, 18, 18), Qt.AlignCenter, "?")
+    p.end()
+    return QIcon(pix)
+
+
+class VisorDocumento(QTextBrowser):
+    """Um documento .md numa aba da Ajuda.
+
+    O Qt lê o Markdown direto (setSource com arquivo .md): títulos, listas, tabelas e as
+    figuras, que são procuradas a partir da pasta do documento. Links: para outro documento
+    da Ajuda, troca de aba; http(s), abre no navegador; os demais (ex.: requirements.txt),
+    abre no programa padrão do sistema.
+    """
+
+    def __init__(self, arquivo, ao_pedir_documento):
+        super().__init__()
+        self.ao_pedir_documento = ao_pedir_documento
+        self.setOpenLinks(False)                         # os links são tratados em _link
+        self.anchorClicked.connect(self._link)
+        self.setStyleSheet("QTextBrowser{border:0;padding:12px 24px;background:white;font-size:13px}")
+        if not arquivo.exists():
+            self.setMarkdown(f"# {arquivo.name}\n\nArquivo não encontrado: `{arquivo}`")
+            return
+        self.setSource(QUrl.fromLocalFile(str(arquivo)))
+        self._limitar_imagens(arquivo.parent)
+
+    def _limitar_imagens(self, pasta):
+        """Reduz as figuras mais largas que LARGURA_IMAGEM (o Markdown não tem largura)."""
+        doc = self.document()
+        bloco = doc.begin()
+        while bloco.isValid():
+            it = bloco.begin()
+            while not it.atEnd():
+                frag = it.fragment()
+                fmt = frag.charFormat()
+                if fmt.isImageFormat():
+                    img_fmt = fmt.toImageFormat()
+                    largura = QImage(str(pasta / img_fmt.name())).width()
+                    if largura > LARGURA_IMAGEM:
+                        novo = QTextImageFormat(img_fmt)
+                        novo.setWidth(LARGURA_IMAGEM)    # a altura acompanha
+                        cursor = self.textCursor()
+                        cursor.setPosition(frag.position())
+                        cursor.setPosition(frag.position() + frag.length(), cursor.MoveMode.KeepAnchor)
+                        cursor.setCharFormat(novo)
+                it += 1
+            bloco = bloco.next()
+
+    def _link(self, url):
+        if url.scheme() in ("http", "https"):
+            QDesktopServices.openUrl(url)
+            return
+        if not url.isLocalFile() and not url.path():      # só uma âncora (#seção)
+            self.scrollToAnchor(url.fragment())
+            return
+        alvo = Path(self.source().toLocalFile()).parent / url.path() if not url.isLocalFile() \
+            else Path(url.toLocalFile())
+        alvo = alvo.resolve()
+        if not self.ao_pedir_documento(alvo):            # não é um documento da Ajuda
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(alvo)))
+
+
 class Janela(QMainWindow):
     def __init__(self, arquivo=None):
         super().__init__()
@@ -541,6 +679,7 @@ class Janela(QMainWindow):
         self.menu = QListWidget()
         self.menu.setFixedWidth(240)
         self.menu.setIconSize(QSize(22, 22))
+        self.menu.setItemDelegate(DelegadoMenu(self.menu))
         self.menu.setStyleSheet(
             f"QListWidget{{background:{ESCURO};color:#e4e7eb;border:0;padding:10px 6px;font-size:13px}}"
             "QListWidget::item{padding:8px 6px;border-radius:6px}"
@@ -550,7 +689,16 @@ class Janela(QMainWindow):
             item = QListWidgetItem(rotulo)
             item.setData(Qt.UserRole, chave)
             self.menu.addItem(item)
-        self.menu.currentRowChanged.connect(lambda i: self.escolher_passo(CHAVES[i]))
+        linha = QListWidgetItem("")                       # separa a Ajuda dos passos (sem número)
+        linha.setFlags(Qt.NoItemFlags)
+        linha.setData(SEPARADOR, True)
+        linha.setSizeHint(QSize(10, 9))
+        self.menu.addItem(linha)
+        ajuda = QListWidgetItem("Ajuda")
+        ajuda.setData(Qt.UserRole, AJUDA)
+        ajuda.setIcon(icone_ajuda())
+        self.menu.addItem(ajuda)
+        self.menu.currentRowChanged.connect(self._item_menu)
         corpo.addWidget(self.menu)
         self.abas = QTabWidget()
         self.abas.setDocumentMode(True)
@@ -816,6 +964,56 @@ class Janela(QMainWindow):
             self.escolher_passo("carregar", aba_parametros=True)
 
     # ------------------------------------------------------------------ abas do passo
+    def _item_menu(self, linha):
+        chave = self.menu.item(linha).data(Qt.UserRole) if linha >= 0 else None
+        if chave:                                         # o espaço em branco não tem chave
+            self.escolher_passo(chave)
+
+    def _montar_ajuda(self):
+        """Uma aba por documento (ver DOCUMENTOS). Funciona sem arquivo carregado."""
+        for titulo, arquivo in DOCUMENTOS:
+            self.abas.addTab(VisorDocumento(arquivo, self._mostrar_documento), titulo)
+
+    def _aba_relatorio(self):
+        """Aba "Relatório" do passo 12: o RELATORIO.md, com o aviso de que é o exemplo padrão."""
+        tela = QWidget()
+        lay = QVBoxLayout(tela)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        aviso = QLabel("ⓘ  " + AVISO_RELATORIO)
+        aviso.setWordWrap(True)
+        aviso.setStyleSheet("background:#e8f0fe;color:#1e3a8a;border-bottom:1px solid #c7d7fb;"
+                            "padding:8px 24px;font-size:13px")
+        lay.addWidget(aviso)
+        lay.addWidget(VisorDocumento(RELATORIO, self._mostrar_documento), 1)
+        return tela
+
+    def _ir_para_relatorio(self):
+        linha = CHAVES.index("resultados")
+        if self.menu.currentRow() != linha:
+            self.menu.setCurrentRow(linha)
+        titulos = [self.abas.tabText(k) for k in range(self.abas.count())]
+        if "Relatório" in titulos:
+            self.abas.setCurrentIndex(titulos.index("Relatório"))
+
+    def _mostrar_documento(self, alvo):
+        """Link para outro documento: troca de aba (o relatório fica no passo 12).
+
+        Devolve False se não for um documento do programa.
+        """
+        if alvo == RELATORIO.resolve():
+            QTimer.singleShot(0, self._ir_para_relatorio)   # depois do clique: as abas vão ser refeitas
+            return True
+        for k, (_, arquivo) in enumerate(DOCUMENTOS):
+            if arquivo.resolve() == alvo:
+                if self.passo != AJUDA:                      # link vindo do relatório (passo 12)
+                    self.aba_por_passo[AJUDA] = DOCUMENTOS[k][0]
+                    QTimer.singleShot(0, lambda: self.menu.setCurrentRow(self.menu.count() - 1))
+                else:
+                    self.abas.setCurrentIndex(k)
+                return True
+        return False
+
     def _lembrar_aba(self, indice):
         if not self.montando_abas and indice >= 0:
             self.aba_por_passo[self.passo] = self.abas.tabText(indice)
@@ -831,6 +1029,14 @@ class Janela(QMainWindow):
             self.abas.removeTab(0)
             w.deleteLater()
         a = self.analise
+        if chave == AJUDA:
+            self.rotulo_info.setText("")                 # a Ajuda não tem parâmetros
+            self._montar_ajuda()
+            lembrada = self.aba_por_passo.get(AJUDA)
+            titulos = [t for t, _ in DOCUMENTOS]
+            self.abas.setCurrentIndex(titulos.index(lembrada) if lembrada in titulos else 0)
+            self.montando_abas = False
+            return
         if a is None:                                   # sem arquivo: só dá para escolher um
             tela = QWidget()
             lay = QVBoxLayout(tela)
@@ -842,6 +1048,8 @@ class Janela(QMainWindow):
             lay.addWidget(escolher, 0, Qt.AlignCenter)
             lay.addStretch(1)
             self.abas.addTab(tela, "Parâmetros")
+            if chave == "resultados":
+                self.abas.addTab(self._aba_relatorio(), "Relatório")
             self.montando_abas = False
             return
         feito = chave in a.feitos
@@ -859,6 +1067,8 @@ class Janela(QMainWindow):
                     continue
                 titulo = Path(nome).stem.replace("_", " ")
                 self.abas.addTab(PainelFigura(fig, self, titulo), titulo)
+        if chave == "resultados":
+            self.abas.addTab(self._aba_relatorio(), "Relatório")
         titulos = [self.abas.tabText(k) for k in range(self.abas.count())]
         lembrada = self.aba_por_passo.get(chave)
         if aba_parametros or not feito:
@@ -1066,8 +1276,9 @@ class Janela(QMainWindow):
 
     def _atualizar_menu(self):
         for i, chave in enumerate(CHAVES):
-            estado = self.analise.estado(chave) if self.analise else "pendente"
+            estado = self.analise.estado(chave) if self.analise else "nao_rodado"
             self.menu.item(i).setIcon(icone_estado(estado))
+            self.menu.item(i).setData(PAPEL_SELO, estado if estado in SELOS else None)
 
 
 def main():
