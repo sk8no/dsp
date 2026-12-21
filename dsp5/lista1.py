@@ -22,7 +22,7 @@ import numpy as np
 import pandas as pd
 from scipy import signal
 
-RAIZ = Path(__file__).resolve().parent.parent          # pasta DSP (dsp_utils.py e ECGtest03.txt)
+RAIZ = Path(__file__).resolve().parent.parent          # pasta DSP (dsp_utils.py; entradas em DSP/dados)
 sys.path.insert(0, str(RAIZ))
 
 import dsp_utils as du  # noqa: E402
@@ -140,7 +140,7 @@ class Parametros:
     freq_corte: float = 1500.0        # e3_projeto (Hz)
     transicao: float = 500.0          # e3_projeto: largura da transição (Hz)
     atenuacao_db: float = 50.0        # e3_projeto: atenuação mínima pedida (dB)
-    arquivo_ecg: str = "ECGtest03.txt"   # e4_ecg: relativo à pasta DSP
+    arquivo_ecg: str = "dados/ECGtest03.txt"   # e4_ecg: relativo à pasta DSP
     duracao4: float = 15.0            # e4_ecg: trecho usado (s)
     fs_novo4: float = 1200.0          # e4_ecg: nova amostragem (Hz)
     f_notch: float = 60.0             # e4_projeto (Hz)

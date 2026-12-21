@@ -16,7 +16,7 @@ import matplotlib.pyplot as plt
 from analise import Analise, Parametros, caminho_sessao
 
 pasta = Path(__file__).parent
-arquivo = pasta / "ECG_XYZ.txt"
+arquivo = pasta.parent / "dados" / "ECG_XYZ.txt"   # arquivos de entrada ficam em DSP/dados
 
 if caminho_sessao(arquivo).exists():
     analise = Analise.abrir(arquivo)

@@ -24,7 +24,7 @@ Layout:
     exercícios 1 a 4.
 
 Toda a análise está em ``analise.py``; aqui só se mostra e se chama. Rodar:
-    python interface.py              (sugere o ECG_XYZ.txt desta pasta; só carrega ao executar)
+    python interface.py              (sugere o DSP/dados/ECG_XYZ.txt; só carrega ao executar)
     python interface.py arquivo.txt
 Precisa de: pip install pyside6
 """
@@ -418,7 +418,14 @@ class PainelFigura(QWidget):
         lay.setSpacing(0)
         self.figura = FiguraAjustada(fig)
         lay.addWidget(self.figura, 1)
+        # A barra do matplotlib se conecta aos eventos do mouse, e essas conexões ficam guardadas
+        # na FIGURA (não no canvas). Como a mesma figura é mostrada de novo cada vez que a aba é
+        # remontada, as conexões da barra anterior (já apagada) precisam sair; senão, cada
+        # movimento do mouse tenta escrever na barra velha ("QLabel already deleted").
+        for cid in getattr(fig, "_conexoes_barra", []):
+            fig.canvas.mpl_disconnect(cid)
         barra = NavigationToolbar2QT(self.figura.canvas, self)
+        fig._conexoes_barra = [barra._id_press, barra._id_release, barra._id_drag]
         if janela is not None:                    # só na janela principal (não nas cópias)
             primeira = barra.actions()[0] if barra.actions() else None
             destacar = QAction("⧉ Abrir em janela", barra)
@@ -776,7 +783,7 @@ class Janela(QMainWindow):
 
         self.statusBar().showMessage("Pronto")
         # Arquivo padrão já escolhido, mas NÃO carregado: o usuário pode trocar antes de executar
-        arquivo = arquivo or (Path(__file__).parent / "ECG_XYZ.txt")
+        arquivo = arquivo or (PASTA.parent / "dados" / "ECG_XYZ.txt")   # arquivos de entrada: DSP/dados
         if Path(arquivo).exists():
             self.abrir(arquivo)
         self.menu.setCurrentRow(0)

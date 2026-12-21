@@ -31,7 +31,7 @@ def resposta_frequencia(h, fs, freqs):
 
 # ---------------- Leitura do arquivo ----------------
 pasta = Path(__file__).parent              # pasta onde está o dsp4.py
-dados = np.loadtxt(pasta / "ECGtest03.txt")
+dados = np.loadtxt(pasta / "dados" / "ECGtest03.txt")   # arquivos de entrada em DSP/dados
 t = dados[:, 0]                           # 1ª coluna: tempo (s)
 ecg = dados[:, 1]                         # 2ª coluna: sinal de ECG
 

@@ -63,9 +63,9 @@ A máscara cobriu 0,14 s no canal Y.
 
 O sinal é de boa qualidade, com três achados. Primeiro, uma saturação curta no canal Y, perto de 35 s, que coincide com a extrassístole. Segundo, rede de 50 Hz clara nos três canais e forte no Z (22 dB acima da vizinhança). Terceiro, no canal Z, uma série de picos espaçados de 4,03 Hz, que é a assinatura de um pulso que se repete a cada 1/4,03 = 248 ms, provavelmente do próprio aparelho. A queda do espectro por volta de 75 a 83 Hz mostra o filtro passa-baixas do equipamento. Isso importa no passo 8: o passa-altas de 80 Hz do vetor magnitude cai justamente nessa borda.
 
-![Sinal com os problemas marcados](item_a/ecg_qualidade.png)
+![Sinal com os problemas marcados](relatorio/figuras/ecg_qualidade.png)
 
-![Espectro de cada canal](item_a/ecg_espectro.png)
+![Espectro de cada canal](relatorio/figuras/ecg_espectro.png)
 
 ## 3. Filtro da rede
 
@@ -93,7 +93,7 @@ A amplitude residual de 0,005 nos três canais é o nível do próprio espectro 
 
 O LMS e o notch são equivalentes quando o sinal é estacionário (um LMS de dois pesos com μ fixo se comporta como um notch). A diferença está nos dois ajustes que só o LMS permite: parar de aprender durante o QRS e aprender só com a parte rápida. Um notch é a escolha certa quando a interferência está numa frequência em que o sinal de interesse não tem energia; aqui o QRS tem.
 
-![Filtro LMS: adaptação, espectros, antes e depois](item_a/rede_lms.png)
+![Filtro LMS: adaptação, espectros, antes e depois](relatorio/figuras/rede_lms.png)
 
 ## 4. Interpolação
 
@@ -107,9 +107,9 @@ A taxa de 4000 amostras/s (0,25 ms) é usada daqui em diante para o alinhamento 
 
 1.196.444 amostras a 4000 Hz. As figuras mostram 3:00 a 3:10 com as amostras originais e as interpoladas, e um zoom de 100 ms.
 
-![Original e interpolado de 3:00 a 3:10](item_a/ecg_xyz_3m00_3m10.png)
+![Original e interpolado de 3:00 a 3:10](relatorio/figuras/ecg_xyz_3m00_3m10.png)
 
-![Zoom de 100 ms](item_a/ecg_xyz_zoom.png)
+![Zoom de 100 ms](relatorio/figuras/ecg_xyz_zoom.png)
 
 ## 5. Detecção
 
@@ -125,7 +125,7 @@ A marca não é o pico do R, mas é o mesmo ponto em todos os batimentos, que é
 
 293 batimentos; frequência cardíaca média de 58,8 bpm; RR de 731 a 1269 ms.
 
-![Etapas da detecção](item_b/deteccao_etapas.png)
+![Etapas da detecção](relatorio/figuras/deteccao_etapas.png)
 
 ## 6. Batimentos e RR
 
@@ -149,9 +149,9 @@ A marca não é o pico do R, mas é o mesmo ponto em todos os batimentos, que é
 
 A correlação mediana de 0,9989 mostra batimentos muito parecidos entre si. A mínima, 0,078, é a extrassístole, com um QRS completamente diferente; foi ela também que bateu no limite de −10 ms do alinhamento. O gráfico RR × tempo mostra o par típico de uma extrassístole: um intervalo curto (731 ms) seguido de um longo (1269 ms), a pausa compensatória.
 
-![Alinhamento antes e depois](item_b/alinhamento_antes_depois.png)
+![Alinhamento antes e depois](relatorio/figuras/alinhamento_antes_depois.png)
 
-![RR × tempo com o ectópico marcado](item_c/RR_tempo.png)
+![RR × tempo com o ectópico marcado](relatorio/figuras/RR_tempo.png)
 
 ## 7. Rejeição
 
@@ -185,9 +185,9 @@ O batimento de 35,3 s é a extrassístole, rejeitada pelos quatro critérios. O 
 
 Retirar a reta antes do RMS foi uma correção feita no caminho. Sem ela, o batimento de 195,4 s, de forma normal e com a linha de base 0,5 abaixo no canal Y, era rejeitado. Como se decidiu não corrigir a linha de base, não faz sentido rejeitar por ela; além disso, as diferenças de nível inflavam o RMS típico e o limite, escondendo batimentos com ruído de verdade.
 
-![Critérios de rejeição ao longo do registro](item_b/rejeicao_criterios.png)
+![Critérios de rejeição ao longo do registro](relatorio/figuras/rejeicao_criterios.png)
 
-![Rejeição: critérios, lista e o pior batimento](item_b/rejeicao.png)
+![Rejeição: critérios, lista e o pior batimento](relatorio/figuras/rejeicao.png)
 
 ## 8. Promediação
 
@@ -221,11 +221,11 @@ A média alternada dá um ruído três a quatro vezes menor que a teoria. A teor
 
 O vetor magnitude com 80 Hz é só informativo: o corte cai na borda do filtro do aparelho (passo 2), onde quase não sobra sinal.
 
-![Promediado, mediana e um batimento isolado](item_b/promediado.png)
+![Promediado, mediana e um batimento isolado](relatorio/figuras/promediado.png)
 
-![Ruído residual pela média alternada](item_b/ruido_residual.png)
+![Ruído residual pela média alternada](relatorio/figuras/ruido_residual.png)
 
-![Vetor magnitude](item_b/vetor_magnitude.png)
+![Vetor magnitude](relatorio/figuras/vetor_magnitude.png)
 
 ## 9. QRS e QT
 
@@ -281,11 +281,11 @@ O QT do promediado (377,1 ms) é praticamente a média dos QT por batimento (376
 
 **Um canal só.** Com o canal Y sozinho, o início do QRS sai em −21,8 ms (contra −36,5 ms com os três) e o QT em 360,4 ms (contra 377,1 ms). O começo do QRS aparece antes em outras direções, e com um canal só ele não é visto. Isso vale para a cinta Polar, que tem um canal: o QT dela vai sair mais curto que o de um registro de três canais.
 
-![Início do QRS no promediado](item_d/qt_inicio_qrs.png)
+![Início do QRS no promediado](relatorio/figuras/qt_inicio_qrs.png)
 
-![Método da tangente em cada canal](item_d/qt_tangente_promediado.png)
+![Método da tangente em cada canal](relatorio/figuras/qt_tangente_promediado.png)
 
-![QT e QTc × RR anterior](item_d/qtc_x_rr.png)
+![QT e QTc × RR anterior](relatorio/figuras/qtc_x_rr.png)
 
 ## 10. Variabilidade no tempo
 
@@ -327,9 +327,9 @@ O RMS fica praticamente igual à média, porque RMS² = média² + variância e 
 
 A seleção M ± 2σ remove a extrassístole, mas é puramente estatística: remove também intervalos normais nos extremos, como os da turbulência da frequência cardíaca logo depois da extrassístole (uma resposta reflexa normal: o coração acelera e desacelera brevemente). E o próprio ectópico infla o σ e alarga a faixa. Por isso o passo 11 analisa também a série NN, que tira só os dois intervalos da extrassístole, identificada pelo tempo e pela forma.
 
-![RR original e filtrado, efeito do atraso e resposta do filtro](item_e/rr_filtrado.png)
+![RR original e filtrado, efeito do atraso e resposta do filtro](relatorio/figuras/rr_filtrado.png)
 
-![Seleção M ± 2σ](item_f/rr_selecao.png)
+![Seleção M ± 2σ](relatorio/figuras/rr_selecao.png)
 
 ## 11. Variabilidade em frequência
 
@@ -386,17 +386,17 @@ Menor AIC: ordem 20 na original e 24 na selecionada e na NN.
 
 **Periodograma × Welch × AR.** O periodograma tem a melhor resolução, mas é serrilhado: o intervalo de confiança de 95% de cada barra vai de 0,27 a 39 vezes o valor estimado. A demonstração com ruído branco (espectro verdadeiro plano e conhecido) mostra picos falsos aparecendo num espectro que deveria ser plano, e o Welch reduzindo esse ruído. O AR produz uma curva lisa usando o registro inteiro, mas depende da ordem: com ordem 8, o pico respiratório se alarga; com 64, surgem picos falsos. O Welch de 128 s é o estimador principal; o AR serve de verificação independente.
 
-![Tacograma reamostrado a 4 Hz](item_g/rr_reamostrado.png)
+![Tacograma reamostrado a 4 Hz](relatorio/figuras/rr_reamostrado.png)
 
-![Demonstração do Welch em ruído branco](item_g/welch_ruido_branco.png)
+![Demonstração do Welch em ruído branco](relatorio/figuras/welch_ruido_branco.png)
 
-![Welch das três séries](item_g/rr_welch.png)
+![Welch das três séries](relatorio/figuras/rr_welch.png)
 
-![Efeito do tamanho do pedaço (série NN)](item_g/rr_welch_tamanhos_nn.png)
+![Efeito do tamanho do pedaço (série NN)](relatorio/figuras/rr_welch_tamanhos_nn.png)
 
-![Espectro AR](item_g/rr_ar.png)
+![Espectro AR](relatorio/figuras/rr_ar.png)
 
-![Efeito da ordem do AR e AIC](item_g/rr_ar_ordem.png)
+![Efeito da ordem do AR e AIC](relatorio/figuras/rr_ar_ordem.png)
 
 ---
 

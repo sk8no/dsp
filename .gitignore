@@ -1,0 +1,20 @@
+# Ambiente e cache do Python
+.venv/
+__pycache__/
+*.pyc
+
+# Resultados gerados (só são gravados quando o usuário manda salvar)
+resultados/
+
+# Figuras e tabelas que a versão antiga gravava junto do código
+dsp5/item_*/*.png
+dsp5/item_*/*.csv
+
+# Figuras que os scripts dos exercícios 1 a 4 gravam na pasta onde rodam (raiz)
+/*.png
+
+# Sessões e parâmetros gravados automaticamente pela versão antiga
+*.sessao.json
+
+# As figuras do relatório ficam versionadas (documentação, atualizadas a cada release)
+!dsp5/relatorio/figuras/*.png
