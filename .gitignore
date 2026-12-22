@@ -18,3 +18,4 @@ dsp5/item_*/*.csv
 
 # As figuras do relatório ficam versionadas (documentação, atualizadas a cada release)
 !dsp5/relatorio/figuras/*.png
+dados/capturas/

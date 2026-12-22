@@ -1,0 +1,53 @@
+{
+  "programa": "Lista 2 – ECG",
+  "arquivo": "ECG_XYZ.txt",
+  "descricao": "sample 1",
+  "decisoes_manuais": [],
+  "salvo_em": "2026-12-20T23:11:27",
+  "passos_rodados": [
+    "carregar",
+    "inspecao",
+    "rede"
+  ],
+  "parametros": {
+    "carregar": {
+      "tipo_registro": "ecg_3_canais",
+      "canais": [
+        "X",
+        "Y",
+        "Z"
+      ]
+    },
+    "inspecao": {
+      "mascara_folga": 0.05
+    },
+    "rede": {
+      "rede_frequencia": 60,
+      "rede_limiar_db": 3.0,
+      "lms_tau": 1.0
+    },
+    "interpolacao": {
+      "fator_interpolacao": 4,
+      "janela_vista": [
+        180.0,
+        190.0
+      ]
+    },
+    "batimentos": {
+      "limiar_rho": 0.98,
+      "fracao_prematuro": 0.2,
+      "janela_antes": 0.25,
+      "janela_depois": 0.45
+    },
+    "rejeicao": {
+      "fator_rms": 2.5
+    },
+    "vfc_tempo": {
+      "fs_rr": 4.0
+    },
+    "vfc_frequencia": {
+      "duracao_pedaco_welch": 128,
+      "ordem_ar": 24
+    }
+  }
+}

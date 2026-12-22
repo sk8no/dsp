@@ -33,7 +33,7 @@ import html
 import pickle
 import re
 import sys
-from dataclasses import fields
+from dataclasses import asdict, fields
 from pathlib import Path
 
 import matplotlib
@@ -54,7 +54,8 @@ from PySide6.QtWidgets import (  # noqa: E402
     QTreeWidgetItem, QVBoxLayout, QWidget,
 )
 
-from analise import CHAVES, METODOS, PASSO_DO_PARAMETRO, PASSOS, TIPOS_REGISTRO, Analise, Parametros  # noqa: E402
+from analise import (CHAVES, METODOS, PASSO_DO_PARAMETRO, PASSOS, PASTA_PARAMETROS, PASTA_RESULTADOS,  # noqa: E402
+                     TIPOS_REGISTRO, Analise, Parametros, carimbo, pasta_resultados_padrao)
 import lista1  # noqa: E402
 
 AZUL, ESCURO, CINZA = "#1d4ed8", "#1f2933", "#52606d"
@@ -90,7 +91,7 @@ DOCUMENTOS = [                               # (título da aba, arquivo)
 RELATORIO = PASTA / "RELATORIO.md"
 AVISO_RELATORIO = ("Relatório de exemplo: feito com o registro do professor (ECG_XYZ.txt) e os parâmetros "
                    "padrão. Os números e as figuras são os dessa análise; não mudam com o registro, os "
-                   "parâmetros ou as decisões desta sessão.")
+                   "parâmetros ou as decisões da análise aberta.")
 SEPARADOR = Qt.UserRole + 2                  # item do menu que só desenha uma linha fina
 GRUPO = Qt.UserRole + 3                      # título de grupo no menu (Lista 1: um por exercício)
 LARGURA_IMAGEM = 1000                        # px: figuras maiores (salvas a 150 dpi) são reduzidas
@@ -120,18 +121,21 @@ class Lista:
         self.grupos = grupos or {}                # chave -> título de grupo mostrado antes dela no menu
 
     def rotulo(self, chave):
-        return dict(self.passos)[chave].split(maxsplit=1)[1]
+        """Rótulo sem o número ("3.3 Projeto do FIR" -> "Projeto do FIR")."""
+        texto = dict(self.passos).get(chave, chave.capitalize())
+        partes = texto.split(maxsplit=1)
+        return partes[1] if len(partes) == 2 and partes[0][0].isdigit() else texto
 
 
 LISTAS = {
-    "lista2": Lista("Lista 2", PASSOS, METODOS, PASSO_DO_PARAMETRO, ROTULOS, Parametros,
+    "lista2": Lista("ECG-3c", PASSOS, METODOS, PASSO_DO_PARAMETRO, ROTULOS, Parametros,
                     lambda passo: CHAVES[:CHAVES.index(passo) + 1]),
     "lista1": Lista("Lista 1", [(c, r) for c, r, _ in lista1.PASSOS], lista1.METODOS, lista1.PASSO_DO_PARAMETRO,
                     lista1.ROTULOS, lista1.Parametros, lista1.Lista1.necessarios,
                     {next(c for c, _, e in lista1.PASSOS if e == ex): titulo   # 1º passo de cada exercício
                      for ex, titulo in lista1.GRUPOS.items()}),
 }
-NOMES_LISTAS = {"lista1": "Lista 1 – exercícios 1 a 4", "lista2": "Lista 2 – ECG"}
+NOMES_LISTAS = {"lista1": "Lista 1 – exercícios 1 a 4", "lista2": "ECG-3c – ECG de 3 canais (exercício 5)"}
 
 
 def texto_valor(valor):
@@ -637,8 +641,8 @@ class AbaRevisao(QWidget):
         self.canvas.draw_idle()
 
 
-def icone_ajuda():
-    """"?" numa bolinha cinza: o item Ajuda não tem estado (não roda)."""
+def icone_ajuda(texto="?"):
+    """Símbolo numa bolinha cinza, para itens do menu que não rodam (Ajuda, Resultados da Lista 1)."""
     pix = QPixmap(22, 22)
     pix.fill(Qt.transparent)
     p = QPainter(pix)
@@ -651,7 +655,7 @@ def icone_ajuda():
     f.setBold(True)
     f.setPointSize(9)
     p.setFont(f)
-    p.drawText(QRect(2, 2, 18, 18), Qt.AlignCenter, "?")
+    p.drawText(QRect(2, 2, 18, 18), Qt.AlignCenter, texto)
     p.end()
     return QIcon(pix)
 
@@ -718,7 +722,7 @@ class Janela(QMainWindow):
         super().__init__()
         self.setWindowTitle("Processamento de Sinais")
         self.ecg = None                           # Lista 2: a análise do registro de ECG (Analise)
-        self.l1 = lista1.Lista1()                 # Lista 1: exercícios 1 a 4 (sem arquivo nem sessão)
+        self.l1 = lista1.Lista1()                 # Lista 1: exercícios 1 a 4 (sem arquivo de registro)
         self.l1.eco = False
         self.lista_atual = "lista2"
         self.passo_por_lista = {"lista1": lista1.CHAVES[0], "lista2": "carregar"}   # volta onde estava
@@ -726,7 +730,9 @@ class Janela(QMainWindow):
         self.editores = {}
         self.janelas_soltas = []                  # cópias abertas em janela separada
         self.estado_revisao = (None, False)       # (batimento selecionado, mostrar todos) na revisão
-        self.pasta_saida = Path(__file__).parent
+        # Onde ficam os resultados de cada lista; cada gravação cria ali uma subpasta nova
+        # <registro>_<data-hora>. Padrão: DSP/resultados.
+        self.pastas_saida = {"lista1": PASTA_RESULTADOS, "lista2": PASTA_RESULTADOS}
 
         central = QWidget()
         self.setCentralWidget(central)
@@ -796,6 +802,15 @@ class Janela(QMainWindow):
         return LISTAS[self.lista_atual]
 
     @property
+    def pasta_saida(self):
+        """Pasta-base dos resultados da lista atual (dentro dela, uma subpasta nova a cada gravação)."""
+        return self.pastas_saida[self.lista_atual]
+
+    @pasta_saida.setter
+    def pasta_saida(self, valor):
+        self.pastas_saida[self.lista_atual] = valor
+
+    @property
     def analise(self):
         """O objeto de análise da lista mostrada: Analise (Lista 2) ou Lista1."""
         return self.ecg if self.lista_atual == "lista2" else self.l1
@@ -818,6 +833,11 @@ class Janela(QMainWindow):
             item = QListWidgetItem(rotulo)
             item.setData(Qt.UserRole, chave)
             self.menu.addItem(item)
+        if self.lista_atual == "lista1":                  # Lista 1: Resultados (salvar) não é um passo que roda
+            res = QListWidgetItem("Resultados")
+            res.setData(Qt.UserRole, "resultados")
+            res.setIcon(icone_ajuda("⇩"))
+            self.menu.addItem(res)
         linha = QListWidgetItem("")                       # separa a Ajuda dos passos (sem número)
         linha.setFlags(Qt.NoItemFlags)
         linha.setData(SEPARADOR, True)
@@ -901,7 +921,7 @@ class Janela(QMainWindow):
                 info = f"{a.r['fs']:.0f} Hz · {len(a.r['t']) / a.r['fs']:.0f} s · "
             info += "  ·  ".join(self._parametros_texto(self.passo))
         self.rotulo_info.setText(info)
-        self.setWindowTitle(f"Processamento de Sinais – Lista 2 – {a.arquivo.name}")
+        self.setWindowTitle(f"Processamento de Sinais – ECG-3c – {a.arquivo.name}")
 
     # ------------------------------------------------------------------ janelas soltas
     def _parametros_texto(self, passo):
@@ -936,13 +956,13 @@ class Janela(QMainWindow):
 
         O registro só é lido quando o usuário clica em Executar no passo 1 (ou Rodar tudo).
         """
-        if self.analise is not None:
-            if "carregar" in self.analise.feitos:
-                self.analise.salvar_sessao()
-            self.analise.invalidar_a_partir("carregar")
-        self.analise = Analise.abrir(caminho)       # recupera a sessão, se houver
-        self.analise.eco = False                    # o registro vai para a tela, não para o terminal
-        self.pasta_saida = self.analise.arquivo.parent
+        anterior = self.ecg
+        if anterior is not None:
+            if "carregar" in anterior.feitos:       # só grava a sessão de um arquivo que foi carregado
+                anterior.salvar_sessao()
+            anterior.invalidar_a_partir("carregar")
+        self.ecg = Analise.abrir(caminho)           # recupera a sessão do arquivo, se houver
+        self.ecg.eco = False                        # o registro vai para a tela, não para o terminal
         self.editores = {}
         self._atualizar_menu()
         self.passo = "carregar"
@@ -952,19 +972,94 @@ class Janela(QMainWindow):
             self.escolher_passo("carregar", aba_parametros=True)
 
     def salvar(self):
+        """Salvar resultados: na pasta escolhida ou numa pasta nova (registro + data e hora)."""
         if self.analise is None:
             return
-        self._ocupado(True, "Salvando figuras, quadros e tabelas…")
+        if self.editores and self._aplicar_parametros():
+            self._atualizar_menu()
+        destino = pasta_resultados_padrao(self._nome_resultados(), self.pasta_saida)
+        self._ocupado(True, "Salvando figuras, quadros, tabelas e parâmetros…")
         try:
-            self.analise.salvar(self.pasta_saida)
+            self.analise.salvar(destino)
         finally:
             self._ocupado(False)
-        self.statusBar().showMessage(f"Resultados salvos em {self.pasta_saida} (e a sessão)", 8000)
-        QMessageBox.information(self, "Resultados salvos", f"Salvos em:\n{self.pasta_saida}")
+        self.statusBar().showMessage(f"Resultados salvos em {destino}", 8000)
+        QMessageBox.information(self, "Resultados salvos", f"Salvos em:\n{destino}")
+        self.escolher_passo(self.passo)               # atualiza a pasta mostrada
+
+    def _nome_resultados(self):
+        return self.ecg.arquivo.stem if self.lista_atual == "lista2" else "lista1"
+
+    # ------------------------------------------------------------------ parâmetros (só sob comando)
+    def salvar_parametros(self):
+        """Guarda a configuração atual (todos os parâmetros da lista) num arquivo escolhido."""
+        if self.analise is None:
+            return
+        if self.editores and self._aplicar_parametros():
+            self._atualizar_menu()
+        PASTA_PARAMETROS.mkdir(parents=True, exist_ok=True)
+        sugerido = PASTA_PARAMETROS / f"{self._nome_resultados()}_{carimbo()}.json"
+        caminho, _ = QFileDialog.getSaveFileName(self, "Salvar parâmetros", str(sugerido), "Parâmetros (*.json)")
+        if not caminho:
+            return
+        self.analise.salvar_parametros(caminho)
+        self.statusBar().showMessage(f"Parâmetros salvos em {caminho}", 8000)
+
+    def carregar_parametros(self):
+        """Aplica uma configuração guardada; refaz só a partir do primeiro passo que mudou."""
+        if self.analise is None:
+            return
+        caminho, _ = QFileDialog.getOpenFileName(self, "Carregar parâmetros", str(PASTA_PARAMETROS),
+                                                 "Parâmetros (*.json);;Todos (*)")
+        if not caminho:
+            return
+        try:
+            mudou = self.analise.carregar_parametros(caminho)
+        except (ValueError, KeyError, TypeError) as erro:
+            QMessageBox.warning(self, "Arquivo de parâmetros", f"Não foi possível ler:\n{erro}")
+            return
+        self._depois_de_mudar_parametros(
+            f"{len(mudou)} parâmetro(s) mudaram: {', '.join(mudou)}" if mudou else "Nenhum parâmetro mudou.")
+
+    def _fora_do_padrao(self, passo=None):
+        """Parâmetros (do passo, ou todos) com valor diferente do padrão."""
+        L, a = self.L, self.analise
+        return [n for n, v in asdict(L.parametros()).items() if n in L.passo_do_parametro
+                and (passo is None or L.passo_do_parametro[n] == passo) and getattr(a.p, n) != v]
+
+    def valores_padrao(self, passo=None):
+        """Volta ao padrão os parâmetros de um passo (ou todos, com confirmação). Não roda nada:
+        os passos afetados perdem o ✓ e são refeitos no próximo Executar."""
+        if self.analise is None:
+            return
+        if passo is None:
+            diferentes = self._fora_do_padrao()
+            if not diferentes:
+                self.statusBar().showMessage("Todos os parâmetros já estão no padrão.", 6000)
+                return
+            nomes = ", ".join(self.L.rotulos.get(n, n) for n in diferentes)
+            if QMessageBox.question(self, "Restaurar padrões dos parâmetros",
+                                    f"Voltar ao padrão {len(diferentes)} parâmetro(s)?\n\n{nomes}\n\n"
+                                    "Os passos afetados vão precisar ser executados de novo.") != QMessageBox.Yes:
+                return
+        self.editores = {}                            # o que estava digitado e não executado é descartado
+        mudou = self.analise.restaurar_padrao(passo)
+        self._depois_de_mudar_parametros(
+            f"Valores padrão: {', '.join(self.L.rotulos.get(n, n) for n in mudou)}" if mudou
+            else "Os parâmetros já estavam no padrão.")
+
+    def _depois_de_mudar_parametros(self, mensagem):
+        """Refaz a tela do passo atual com os valores novos (os passos afetados perdem o ✓)."""
+        self.editores = {}
+        self._atualizar_menu()
+        self.escolher_passo(self.passo, aba_parametros=True)
+        self.statusBar().showMessage(mensagem, 10000)
 
     def closeEvent(self, evento):
-        if self.ecg is not None:
-            self.ecg.salvar_sessao()                # descrição, parâmetros e decisões voltam na próxima vez
+        if self.ecg is not None and "carregar" in self.ecg.feitos:
+            if self.editores and self.lista_atual == "lista2":
+                self._aplicar_parametros()          # o que estava digitado também vai para a sessão
+            self.ecg.salvar_sessao()                # volta sozinha ao abrir o mesmo arquivo
         for solta in list(self.janelas_soltas):
             solta.close()
         super().closeEvent(evento)
@@ -1001,7 +1096,22 @@ class Janela(QMainWindow):
             QMessageBox.warning(self, "Erro ao rodar", f"{type(erro).__name__}: {erro}")
         self._atualizar_menu()
         self.editores = {}                 # já aplicados; a tela é remontada abaixo
+        if passo == "carregar" and self.lista_atual == "lista2" and "carregar" in self.ecg.feitos:
+            self._oferecer_sessao()
         self.escolher_passo(self.passo, aba_parametros=True)   # fica na aba com o registro do que rodou
+
+    def _oferecer_sessao(self):
+        """Depois de carregar um arquivo com sessão: rodar de novo até onde tinha rodado (uma vez)."""
+        anteriores, self.ecg.passos_da_sessao = self.ecg.passos_da_sessao, []
+        ultimo = next((c for c in reversed(CHAVES) if c in anteriores), None)
+        if ultimo is None or ultimo == "carregar":
+            return
+        resposta = QMessageBox.question(
+            self, "Sessão anterior",
+            f"Na última vez, este arquivo foi analisado até '{rotulo_passo(ultimo)}', com os parâmetros "
+            "que já estão nos campos.\n\nRodar de novo até lá?", QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
+        if resposta == QMessageBox.Yes:
+            self.rodar_ate(ultimo)
 
     def decidir(self, tempos_s, aceitar, selecionado, mostrar_todos):
         """Decisão manual na revisão: grava, refaz só a rejeição (rápido) e volta para a revisão."""
@@ -1109,7 +1219,7 @@ class Janela(QMainWindow):
                 self.editores[nome] = (tipo, editor)
                 form.addRow(L.rotulos.get(nome, nome), editor)
         if self.passo == "carregar":
-            # Descrição livre da amostra: não muda nenhum cálculo, vai para a sessão e os resultados
+            # Descrição livre da amostra: não muda nenhum cálculo, vai para os parâmetros e os resultados
             descricao = QPlainTextEdit(self.analise.descricao)
             descricao.setFixedHeight(110)
             descricao.textChanged.connect(lambda: self._mudar_descricao(descricao.toPlainText()))
@@ -1212,7 +1322,7 @@ class Janela(QMainWindow):
             lay.addWidget(escolher, 0, Qt.AlignCenter)
             lay.addStretch(1)
             self.abas.addTab(tela, "Parâmetros")
-            if chave == "resultados":
+            if chave == "resultados" and self.lista_atual == "lista2":
                 self.abas.addTab(self._aba_relatorio(), "Relatório")
             self.montando_abas = False
             return
@@ -1231,7 +1341,7 @@ class Janela(QMainWindow):
                     continue
                 titulo = Path(nome).stem.replace("_", " ")
                 self.abas.addTab(PainelFigura(fig, self, titulo), titulo)
-        if chave == "resultados":
+        if chave == "resultados" and self.lista_atual == "lista2":
             self.abas.addTab(self._aba_relatorio(), "Relatório")
         titulos = [self.abas.tabText(k) for k in range(self.abas.count())]
         lembrada = self.aba_por_passo.get(chave)
@@ -1288,7 +1398,14 @@ class Janela(QMainWindow):
         rodar.setMinimumHeight(42)
         rodar.setStyleSheet(ESTILO_PRINCIPAL)
         rodar.clicked.connect(lambda: self.rodar_ate(self.passo, refazer=True))
+        padrao = QPushButton("Valores padrão")
+        padrao.setMinimumHeight(42)
+        padrao.setStyleSheet(ESTILO_SECUNDARIO)
+        padrao.setToolTip("Volta os parâmetros deste passo ao padrão (não roda: depois clique em Executar)")
+        padrao.setEnabled(bool(self._fora_do_padrao(self.passo)))
+        padrao.clicked.connect(lambda: self.valores_padrao(self.passo))
         if self.passo == "carregar":
+            rodar.setText("Carregar arquivo")
             rodar.setToolTip("Lê o arquivo escolhido, com o tipo e os canais acima")
             linha_bot = QHBoxLayout()
             linha_bot.addWidget(rodar, 2)
@@ -1298,6 +1415,27 @@ class Janela(QMainWindow):
             tudo.setToolTip("Carrega e roda todos os passos, até os resultados")
             tudo.clicked.connect(lambda: self.rodar_ate("resultados"))
             linha_bot.addWidget(tudo, 1)
+            c.addLayout(linha_bot)
+            # Parâmetros: carregar uma configuração guardada (Salvar parâmetros fica no passo 12)
+            # ou voltar todos ao padrão
+            c.addWidget(legenda("Parâmetros"))
+            linha_par = QHBoxLayout()
+            for texto, dica, acao in [
+                    ("Carregar parâmetros…", "Aplica uma configuração guardada com 'Salvar parâmetros…' "
+                                             "(passo 12), ex.: a de um aparelho", self.carregar_parametros),
+                    ("Restaurar padrões dos parâmetros", "Volta todos os parâmetros da Lista 2 ao padrão "
+                                                         "(pede confirmação)", self.valores_padrao)]:
+                b = QPushButton(texto)
+                b.setMinimumHeight(32)
+                b.setStyleSheet(ESTILO_SECUNDARIO)
+                b.setToolTip(dica)
+                b.clicked.connect(lambda _=False, f=acao: f())   # sem o "checked" do Qt
+                linha_par.addWidget(b)
+            c.addLayout(linha_par)
+        elif self.editores:
+            linha_bot = QHBoxLayout()
+            linha_bot.addWidget(rodar, 3)
+            linha_bot.addWidget(padrao, 1)
             c.addLayout(linha_bot)
         else:
             c.addWidget(rodar)
@@ -1362,7 +1500,7 @@ class Janela(QMainWindow):
         return caixa
 
     def _aba_resultados(self, feito):
-        """Passo 11: onde salvar, o que vai ser salvo (por passo) e os parâmetros da sessão."""
+        """Passo 12: onde salvar, o que vai ser salvo (por passo) e os parâmetros."""
         a = self.analise
         aba = QWidget()
         lay = QHBoxLayout(aba)
@@ -1374,17 +1512,23 @@ class Janela(QMainWindow):
         esquerda.addWidget(titulo)
         esquerda.addWidget(legenda("Pasta de saída"))
         linha_pasta = QHBoxLayout()
-        campo_pasta = QLineEdit(str(self.pasta_saida))
+        def texto_pasta():
+            return str(self.pasta_saida / f"{self._nome_resultados()}_<data-hora>")
+        campo_pasta = QLineEdit(texto_pasta())
         campo_pasta.setReadOnly(True)
+        campo_pasta.setToolTip("Cada gravação cria uma subpasta nova, com o registro e a data e hora")
         trocar = QPushButton("Escolher…")
         trocar.setStyleSheet(ESTILO_SECUNDARIO)
         trocar.setMinimumHeight(30)
 
         def escolher_pasta():
-            pasta = QFileDialog.getExistingDirectory(self, "Pasta de saída", str(self.pasta_saida))
+            if self.pasta_saida == PASTA_RESULTADOS:
+                PASTA_RESULTADOS.mkdir(parents=True, exist_ok=True)
+            pasta = QFileDialog.getExistingDirectory(self, "Onde criar as pastas de resultados", str(self.pasta_saida))
             if pasta:
                 self.pasta_saida = Path(pasta)
-                campo_pasta.setText(pasta)
+                campo_pasta.setText(texto_pasta())
+        trocar.setToolTip("Escolhe onde criar as pastas de resultados (padrão: DSP/resultados)")
         trocar.clicked.connect(escolher_pasta)
         linha_pasta.addWidget(campo_pasta, 1)
         linha_pasta.addWidget(trocar)
@@ -1393,16 +1537,18 @@ class Janela(QMainWindow):
         arvore = QTreeWidget()
         arvore.setHeaderLabels(["Passo / arquivo", "Situação"])
         arvore.header().setSectionResizeMode(0, QHeaderView.Stretch)
-        for chave, rotulo in PASSOS:
+        L = self.L
+        for chave, rotulo in L.passos:
+            if chave == "resultados":                   # Lista 2: o passo 12 não grava nada próprio
+                continue
             no = QTreeWidgetItem([rotulo.strip(), "✓ rodado" if chave in a.feitos else "não rodado (não salva)"])
             if chave not in a.feitos:
                 no.setForeground(1, QColor(CINZA))
             for nome in a.arquivos_a_salvar(chave):
                 QTreeWidgetItem(no, [nome, ""])
             arvore.addTopLevelItem(no)
-        sessao = QTreeWidgetItem([f"{a.arquivo.stem}.sessao.json (ao lado dos dados)",
-                                  "descrição, parâmetros e decisões manuais"])
-        arvore.addTopLevelItem(sessao)
+        arvore.addTopLevelItem(QTreeWidgetItem(["parametros.json",
+                                                "parâmetros dos passos rodados, descrição e decisões"]))
         arvore.expandAll()
         esquerda.addWidget(arvore, 1)
         salvar = QPushButton("Salvar resultados")
@@ -1413,20 +1559,47 @@ class Janela(QMainWindow):
         lay.addLayout(esquerda, 3)
 
         direita = QVBoxLayout()
-        direita.addWidget(legenda("Parâmetros salvos na sessão"))
-        nomes = [c.name for c in fields(Parametros)]
+        direita.addWidget(legenda("Parâmetros (cinza: passo não rodado, não vai para os resultados)"))
+        nomes = [c.name for c in fields(L.parametros)]
         tabela = QTableWidget(len(nomes), 3)
         tabela.setHorizontalHeaderLabels(["Parâmetro", "Valor", "Passo"])
         tabela.verticalHeader().setVisible(False)
         tabela.setEditTriggers(QAbstractItemView.NoEditTriggers)
         for i, nome in enumerate(nomes):
-            for j, texto in enumerate([ROTULOS.get(nome, nome), texto_valor(getattr(a.p, nome)),
-                                       rotulo_passo(PASSO_DO_PARAMETRO[nome])]):
-                tabela.setItem(i, j, QTableWidgetItem(texto))
+            valor = texto_valor(getattr(a.p, nome))
+            for j, texto in enumerate([L.rotulos.get(nome, nome), valor if len(valor) <= 24 else valor[:22] + "…",
+                                       dict(L.passos)[L.passo_do_parametro[nome]].strip()]):
+                item = QTableWidgetItem(texto)
+                item.setToolTip(valor if j == 1 else texto)
+                if L.passo_do_parametro[nome] not in a.feitos:
+                    item.setForeground(QColor(CINZA))
+                tabela.setItem(i, j, item)
         tabela.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
         tabela.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeToContents)
         tabela.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeToContents)
         direita.addWidget(tabela, 1)
+        # Salvar parâmetros: guarda a configuração atual (todos os parâmetros) para usar depois,
+        # por exemplo a melhor de um aparelho. Na Lista 1, que não tem passo 1, ficam aqui também
+        # Carregar parâmetros e Restaurar padrões.
+        botoes = [("Salvar parâmetros…", "Guarda todos os parâmetros (e, na Lista 2, a descrição e as decisões "
+                                         "manuais) num arquivo novo, na pasta parametros/", self.salvar_parametros)]
+        if self.lista_atual == "lista1":
+            botoes = [("Carregar parâmetros…", "Aplica uma configuração guardada", self.carregar_parametros)] + botoes + [
+                ("Restaurar padrões", "Volta todos os parâmetros da Lista 1 ao padrão (pede confirmação)",
+                 self.valores_padrao)]
+        direita.addWidget(legenda("Configuração (parâmetros)"))
+        linha_par = QHBoxLayout()
+        for texto, dica, acao in botoes:
+            b = QPushButton(texto)
+            b.setMinimumHeight(32)
+            b.setStyleSheet(ESTILO_SECUNDARIO)
+            b.setToolTip(dica)
+            b.clicked.connect(lambda _=False, f=acao: f())   # sem o "checked" do Qt
+            linha_par.addWidget(b)
+        direita.addLayout(linha_par)
+        if self.lista_atual == "lista1":
+            lay.addLayout(direita, 2)
+            return aba
         direita.addWidget(legenda("Descrição"))
         desc = QLabel(a.descricao or "(sem descrição: escreva no passo 1)")
         desc.setWordWrap(True)

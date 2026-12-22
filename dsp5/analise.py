@@ -16,9 +16,11 @@ O main.py roda todos os passos de uma vez; a interface roda um passo por vez.
 import json
 import sys
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 import numpy as np
 import pandas as pd
 
@@ -132,8 +134,11 @@ METODOS = {
         "Faixas: VLF 0–0,04 Hz, LF 0,04–0,15 Hz, HF 0,15–0,40 Hz",
     ],
     "resultados": [
-        "Figuras em PNG, quadros de verificação em PNG e CSV, tabelas em CSV",
-        "Sessão (.sessao.json ao lado dos dados): descrição, parâmetros e decisões manuais",
+        "Figuras em PNG, quadros de verificação em PNG e CSV, tabelas em CSV, numa subpasta por passo",
+        "parametros.json: os parâmetros dos passos que rodaram, a descrição e as decisões manuais",
+        "Cada gravação vai para uma pasta nova (registro + data e hora)",
+        "Sessão do registro (<arquivo>.sessao.json, ao lado dos dados): descrição, parâmetros e decisões, "
+        "gravada ao fechar ou trocar de arquivo e recuperada ao abrir o mesmo arquivo",
     ],
 }
 
@@ -191,10 +196,106 @@ def texto_tabela(df, casas):
     return "\n".join(" | ".join(c.rjust(w) for c, w in zip(lin, larguras)) for lin in linhas)
 
 
+RAIZ = Path(__file__).resolve().parent.parent       # pasta DSP
+PASTA_RESULTADOS = RAIZ / "resultados"               # fora do Git (.gitignore)
+PASTA_PARAMETROS = RAIZ / "parametros"               # configurações guardadas pelo usuário (versionadas)
+
+
 def caminho_sessao(arquivo_dados):
-    """Arquivo de sessão ao lado dos dados: ECG_XYZ.txt -> ECG_XYZ.sessao.json."""
+    """Sessão do registro, ao lado dos dados: ECG_XYZ.txt -> ECG_XYZ.sessao.json (fora do Git)."""
     arquivo_dados = Path(arquivo_dados)
     return arquivo_dados.with_name(arquivo_dados.stem + ".sessao.json")
+
+
+def carimbo():
+    """Data e hora para nomes de pasta e arquivo: 2026-12-20_2130."""
+    return datetime.now().strftime("%Y-%m-%d_%H%M")
+
+
+def pasta_resultados_padrao(nome, base=None):
+    """Uma pasta nova a cada gravação: <base>/<nome>_<data-hora> (base: DSP/resultados).
+
+    Se já existir (duas gravações no mesmo minuto), acrescenta _2, _3...
+    """
+    pasta = Path(base or PASTA_RESULTADOS) / f"{nome}_{carimbo()}"
+    k = 2
+    while pasta.exists():
+        pasta = pasta.with_name(f"{nome}_{carimbo()}_{k}")
+        k += 1
+    return pasta
+
+
+def pasta_do_passo(chave, chaves):
+    """Subpasta de um passo nos resultados: 02_inspecao (número do passo + chave)."""
+    return f"{chaves.index(chave) + 1:02d}_{chave}"
+
+
+def ler_parametros_json(caminho, classe, passo_do_parametro, programa):
+    """Lê um arquivo de parâmetros e devolve (valores, dados do arquivo).
+
+    Aceita o formato novo (parâmetros agrupados por passo) e o antigo (.sessao.json,
+    lista única). Ignora parâmetros que não existem mais; listas viram tupla quando o
+    padrão é tupla.
+    """
+    dados = json.loads(Path(caminho).read_text(encoding="utf-8"))
+    if dados.get("programa", programa) != programa:      # arquivos antigos não têm "programa"
+        raise ValueError(f"o arquivo é da {dados['programa']}, não da {programa}")
+    brutos = dados.get("parametros", {})
+    if brutos and all(isinstance(v, dict) for v in brutos.values()):   # formato novo: {passo: {nome: valor}}
+        brutos = {nome: valor for grupo in brutos.values() for nome, valor in grupo.items()}
+    padrao = asdict(classe())
+    valores = {}
+    for nome, valor in brutos.items():
+        if nome in padrao and nome in passo_do_parametro:
+            valores[nome] = tuple(valor) if isinstance(padrao[nome], tuple) else valor
+    return valores, dados
+
+
+def montar_parametros_json(p, chaves, passo_do_parametro, feitos, somente_rodados, extras):
+    """Dicionário gravado nos arquivos de parâmetros: agrupado por passo, com os passos rodados."""
+    grupos = {}
+    for nome, valor in asdict(p).items():
+        passo = passo_do_parametro.get(nome)
+        if passo is None or (somente_rodados and passo not in feitos):
+            continue
+        grupos.setdefault(passo, {})[nome] = list(valor) if isinstance(valor, tuple) else valor
+    return {**extras, "salvo_em": datetime.now().isoformat(timespec="seconds"),
+            "passos_rodados": [c for c in chaves if c in feitos],
+            "parametros": {c: grupos[c] for c in chaves if c in grupos}}
+
+
+def salvar_passo(analise, passo, sub, pasta):
+    """Grava (ou só lista, com ``pasta=None``) as figuras, quadros e tabelas de um passo.
+
+    Os nomes internos podem trazer uma pasta antiga (``item_a/ecg_qualidade.png``); na
+    gravação vale só o nome do arquivo, dentro da subpasta ``sub`` do passo.
+    Devolve os caminhos relativos à pasta de saída. Serve às duas listas (Analise e Lista1).
+    """
+    nomes = []
+    for nome, fig in analise.figuras[passo]:
+        rel = f"{sub}/{Path(nome).name}"
+        nomes.append(rel)
+        if pasta is not None:
+            (pasta / sub).mkdir(parents=True, exist_ok=True)
+            # Na interface, a figura pode estar presa à tela de uma aba que já foi apagada
+            # (o usuário mudou de passo); uma tela Agg nova evita "C++ object already deleted".
+            # Quando a figura for mostrada de novo, a aba cria outra tela para ela.
+            FigureCanvasAgg(fig)
+            fig.savefig(pasta / rel, dpi=150)
+    for nome, quadro in analise.quadros[passo]:
+        rel = f"{sub}/{Path(nome).name}"
+        nomes += [f"{rel}.png", f"{rel}.csv"]
+        if pasta is not None:
+            (pasta / sub).mkdir(parents=True, exist_ok=True)
+            plt.close(utils_a.plotar_quadro(quadro, pasta / f"{rel}.png"))
+            pd.DataFrame(quadro["linhas"], columns=quadro["colunas"]).to_csv(pasta / f"{rel}.csv", index=False)
+    for nome, df in analise.tabelas[passo]:
+        rel = f"{sub}/{Path(nome).name}"
+        nomes.append(rel)
+        if pasta is not None:
+            (pasta / sub).mkdir(parents=True, exist_ok=True)
+            df.to_csv(pasta / rel, index=False)
+    return nomes
 
 
 class Analise:
@@ -218,31 +319,71 @@ class Analise:
         self.avisos = {k: [] for k in CHAVES}                  # achados nos dados ("i" azul): só informam
         self.acoes = {k: [] for k in CHAVES}                   # algo para o usuário fazer ("!" laranja)
         self.feitos = []                                       # passos já rodados, em ordem
+        self.passos_da_sessao = []                             # o que tinha rodado na sessão anterior
         self.eco = True                                        # imprimir o registro no terminal
 
-    # ------------------------------------------------------------------ sessão
+    # ------------------------------------------------------------------ sessão e parâmetros
+    # Três arquivos, com papéis diferentes (todos no mesmo formato, agrupado por passo):
+    # - sessão do registro (<arquivo>.sessao.json): o estado de trabalho daquele arquivo,
+    #   gravado sozinho (ao fechar ou trocar de arquivo) e recuperado ao abrir o mesmo arquivo;
+    # - "Salvar parâmetros": uma configuração para reusar (ex.: a de um aparelho), gravada e
+    #   carregada só quando o usuário pede;
+    # - parametros.json nos resultados: só os passos que rodaram, o registro fiel do que
+    #   gerou aqueles resultados.
     @classmethod
     def abrir(cls, arquivo):
-        """Abre um registro; se houver arquivo de sessão, recupera descrição, parâmetros e decisões."""
-        sessao = caminho_sessao(arquivo)
-        if not sessao.exists():
-            return cls(arquivo)
-        dados = json.loads(sessao.read_text(encoding="utf-8"))
-        conhecidos = {c for c in asdict(Parametros())}       # ignora parâmetros que deixaram de existir
-        salvos = {k: v for k, v in dados.get("parametros", {}).items() if k in conhecidos}
-        p = Parametros(**{**asdict(Parametros()), **salvos})
-        p.janela_vista = tuple(p.janela_vista)
-        decisoes = {float(d["tempo_s"]): d["decisao"] == "aceitar" for d in dados.get("decisoes_manuais", [])}
-        return cls(arquivo, p, dados.get("descricao", ""), decisoes)
+        """Abre um registro; se houver sessão dele, recupera descrição, parâmetros e decisões."""
+        analise = cls(arquivo)
+        if caminho_sessao(arquivo).exists():
+            analise.carregar_parametros(caminho_sessao(arquivo))
+            dados = json.loads(caminho_sessao(arquivo).read_text(encoding="utf-8"))
+            analise.passos_da_sessao = [c for c in dados.get("passos_rodados", []) if c in CHAVES]
+        return analise
 
     def salvar_sessao(self):
-        """Grava descrição, parâmetros e decisões manuais no arquivo de sessão."""
-        dados = {"arquivo": self.arquivo.name, "descricao": self.descricao,
-                 "parametros": asdict(self.p),
-                 "decisoes_manuais": [{"tempo_s": round(t, 3), "decisao": "aceitar" if a else "rejeitar"}
-                                      for t, a in sorted(self.decisoes_manuais.items())]}
-        caminho_sessao(self.arquivo).write_text(json.dumps(dados, ensure_ascii=False, indent=2),
-                                                encoding="utf-8")
+        return self.salvar_parametros(caminho_sessao(self.arquivo))
+
+    def dados_parametros(self, somente_rodados=False):
+        extras = {"programa": "Lista 2 – ECG", "arquivo": self.arquivo.name, "descricao": self.descricao,
+                  "decisoes_manuais": [{"tempo_s": round(t, 3), "decisao": "aceitar" if a else "rejeitar"}
+                                       for t, a in sorted(self.decisoes_manuais.items())]}
+        return montar_parametros_json(self.p, CHAVES, PASSO_DO_PARAMETRO, self.feitos, somente_rodados, extras)
+
+    def salvar_parametros(self, caminho, somente_rodados=False):
+        caminho = Path(caminho)
+        caminho.parent.mkdir(parents=True, exist_ok=True)
+        caminho.write_text(json.dumps(self.dados_parametros(somente_rodados), ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+        return caminho
+
+    def carregar_parametros(self, caminho):
+        """Aplica um arquivo de parâmetros: refaz só a partir do primeiro passo que mudou.
+
+        Devolve a lista dos parâmetros que mudaram (e "decisões manuais", se for o caso).
+        """
+        valores, dados = ler_parametros_json(caminho, Parametros, PASSO_DO_PARAMETRO, "Lista 2 – ECG")
+        mudou = {n: v for n, v in valores.items() if getattr(self.p, n) != v}
+        if mudou:
+            self.alterar(**mudou)
+        nomes = list(mudou)
+        if "descricao" in dados:
+            self.descricao = dados["descricao"]
+        if "decisoes_manuais" in dados:
+            decisoes = {round(float(d["tempo_s"]), 3): d["decisao"] == "aceitar" for d in dados["decisoes_manuais"]}
+            if decisoes != self.decisoes_manuais:
+                self.decisoes_manuais = decisoes
+                self.invalidar_a_partir("rejeicao")
+                nomes.append("decisões manuais")
+        return nomes
+
+    def restaurar_padrao(self, passo=None):
+        """Volta os parâmetros ao padrão (de um passo, ou todos); refaz a partir do que mudou."""
+        padrao = asdict(Parametros())
+        mudou = {n: v for n, v in padrao.items() if n in PASSO_DO_PARAMETRO
+                 and (passo is None or PASSO_DO_PARAMETRO[n] == passo) and getattr(self.p, n) != v}
+        if mudou:
+            self.alterar(**mudou)
+        return list(mudou)
 
     # ------------------------------------------------------------------ controle dos passos
     def rodar(self, passo):
@@ -306,26 +447,17 @@ class Analise:
 
     def arquivos_a_salvar(self, passo):
         """Nomes (relativos à pasta de saída) de tudo o que ``salvar`` grava para um passo."""
-        return ([nome for nome, _ in self.figuras[passo]] +
-                [f"{nome}.png" for nome, _ in self.quadros[passo]] +
-                [f"{nome}.csv" for nome, _ in self.quadros[passo]] +
-                [nome for nome, _ in self.tabelas[passo]])
+        return salvar_passo(self, passo, pasta_do_passo(passo, CHAVES), None)
 
     def salvar(self, pasta):
-        """Grava figuras (PNG), quadros (PNG e CSV) e tabelas (CSV) dos passos feitos, e a sessão."""
+        """Grava os passos feitos numa subpasta por passo (02_inspecao/...) e o parametros.json.
+
+        Só é chamado quando o usuário pede (botão Salvar resultados ou main.py --salvar).
+        """
         pasta = Path(pasta)
         for c in self.feitos:
-            for nome, fig in self.figuras[c]:
-                (pasta / nome).parent.mkdir(parents=True, exist_ok=True)
-                fig.savefig(pasta / nome, dpi=150)
-            for nome, quadro in self.quadros[c]:
-                (pasta / nome).parent.mkdir(parents=True, exist_ok=True)
-                plt.close(utils_a.plotar_quadro(quadro, pasta / f"{nome}.png"))
-                pd.DataFrame(quadro["linhas"], columns=quadro["colunas"]).to_csv(pasta / f"{nome}.csv", index=False)
-            for nome, df in self.tabelas[c]:
-                (pasta / nome).parent.mkdir(parents=True, exist_ok=True)
-                df.to_csv(pasta / nome, index=False)
-        self.salvar_sessao()
+            salvar_passo(self, c, pasta_do_passo(c, CHAVES), pasta)
+        self.salvar_parametros(pasta / "parametros.json", somente_rodados=True)
 
     # ------------------------------------------------------------------ auxiliares
     def _log(self, passo, texto="", detalhe=False):

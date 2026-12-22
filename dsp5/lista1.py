@@ -27,7 +27,11 @@ sys.path.insert(0, str(RAIZ))
 
 import dsp_utils as du  # noqa: E402
 
-from analise import texto_tabela  # noqa: E402
+import json  # noqa: E402
+from dataclasses import asdict  # noqa: E402
+
+from analise import (ler_parametros_json, montar_parametros_json, salvar_passo,  # noqa: E402
+                     texto_tabela)
 
 # (chave, rótulo no menu, exercício)
 PASSOS = [
@@ -245,6 +249,56 @@ class Lista1:
         if self.acoes[passo]:
             return "acao"
         return "aviso" if self.avisos[passo] else "feito"
+
+    # ------------------------------------------------------------------ gravação (só sob comando)
+    def dados_parametros(self, somente_rodados=False):
+        return montar_parametros_json(self.p, CHAVES, PASSO_DO_PARAMETRO, self.feitos, somente_rodados,
+                                      {"programa": "Lista 1"})
+
+    def salvar_parametros(self, caminho, somente_rodados=False):
+        caminho = Path(caminho)
+        caminho.parent.mkdir(parents=True, exist_ok=True)
+        caminho.write_text(json.dumps(self.dados_parametros(somente_rodados), ensure_ascii=False, indent=2),
+                           encoding="utf-8")
+        return caminho
+
+    def carregar_parametros(self, caminho):
+        """Aplica um arquivo de parâmetros; refaz só os passos afetados. Devolve o que mudou."""
+        valores, _ = ler_parametros_json(caminho, Parametros, PASSO_DO_PARAMETRO, "Lista 1")
+        mudou = {n: v for n, v in valores.items() if getattr(self.p, n) != v}
+        if mudou:
+            self.alterar(**mudou)
+        return list(mudou)
+
+    def restaurar_padrao(self, passo=None):
+        """Volta os parâmetros ao padrão (de um passo, ou todos). Devolve o que mudou."""
+        mudou = {n: v for n, v in asdict(Parametros()).items()
+                 if (passo is None or PASSO_DO_PARAMETRO[n] == passo) and getattr(self.p, n) != v}
+        if mudou:
+            self.alterar(**mudou)
+        return list(mudou)
+
+    @staticmethod
+    def pasta_do_passo(passo):
+        """Subpasta nos resultados: 1.1_sinais, 3.3_projeto, 4.4_extras."""
+        rotulo = dict((c, r) for c, r, _ in PASSOS)[passo]
+        return f"{rotulo.split()[0]}_{passo.split('_', 1)[1]}"
+
+    def arquivos_a_salvar(self, passo):
+        # o texto do registro também vai, porque na Lista 1 boa parte do resultado são tabelas e números
+        return salvar_passo(self, passo, self.pasta_do_passo(passo), None) + (
+            [f"{self.pasta_do_passo(passo)}/resultado.txt"] if passo in self.feitos else [])
+
+    def salvar(self, pasta):
+        """Grava as figuras dos passos feitos (uma subpasta por passo) e o parametros.json."""
+        pasta = Path(pasta)
+        for c in CHAVES:
+            if c in self.feitos:
+                sub = self.pasta_do_passo(c)
+                salvar_passo(self, c, sub, pasta)
+                (pasta / sub).mkdir(parents=True, exist_ok=True)
+                (pasta / sub / "resultado.txt").write_text("\n".join(self.registro[c]) + "\n", encoding="utf-8")
+        self.salvar_parametros(pasta / "parametros.json", somente_rodados=True)
 
     def _log(self, passo, texto=""):
         self.registro[passo].append(texto)

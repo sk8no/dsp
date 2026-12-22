@@ -1,0 +1,86 @@
+{
+  "programa": "Lista 1",
+  "salvo_em": "2026-12-20T23:06:44",
+  "passos_rodados": [
+    "e1_sinais",
+    "e1_quantizacao",
+    "e1_correlacao",
+    "e1_autocorrelacao",
+    "e2_convolucao"
+  ],
+  "parametros": {
+    "e1_sinais": {
+      "f1": 17.0,
+      "vpp_senoide": 1.0,
+      "vpp_ruido": 5.0,
+      "fs1": 1000.0,
+      "periodos": 40,
+      "semente": 42
+    },
+    "e1_quantizacao": {
+      "n_bits": 6
+    },
+    "e1_correlacao": {
+      "atraso": 15
+    },
+    "e1_autocorrelacao": {
+      "janela_media_movel": 5,
+      "atrasos_teste": 200,
+      "periodos_teste": [
+        4,
+        40,
+        400
+      ]
+    },
+    "e2_convolucao": {
+      "decaimento": 0.09,
+      "duracao_x": 32,
+      "h": [
+        0,
+        1.5,
+        0.75,
+        0.375,
+        0.1875,
+        0.09375,
+        0.046875,
+        0.0234375
+      ]
+    },
+    "e3_sinal": {
+      "f_s1": 750.0,
+      "f_s2": 2500.0,
+      "f_s3": 3250.0,
+      "fs3": 8000.0,
+      "duracao3": 6.0
+    },
+    "e3_espectro": {
+      "n_dft": 800,
+      "f_passo": [
+        750,
+        760,
+        800
+      ]
+    },
+    "e3_projeto": {
+      "freq_corte": 1500.0,
+      "transicao": 500.0,
+      "atenuacao_db": 50.0
+    },
+    "e4_ecg": {
+      "arquivo_ecg": "dados/ECGtest03.txt",
+      "duracao4": 15.0,
+      "fs_novo4": 1200.0
+    },
+    "e4_projeto": {
+      "f_notch": 60.0,
+      "largura_3db": 5.0
+    },
+    "e4_extras": {
+      "notches_extras": [
+        180,
+        120,
+        200
+      ]
+    }
+  }
+}

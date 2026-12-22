@@ -1,0 +1,6 @@
+# Captura ao vivo (pasta captura/). Instalar, a partir da pasta DSP:
+#   .\.venv\Scripts\python.exe -m pip install -r captura\requirements.txt
+numpy>=1.26
+PySide6>=6.6       # a mesma interface gráfica do DSP
+pyqtgraph>=0.13    # gráfico em tempo real
+bleak>=0.22        # Bluetooth LE

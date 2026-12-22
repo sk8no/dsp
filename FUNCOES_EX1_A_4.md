@@ -10,7 +10,9 @@ Notação (a mesma do `IMPLEMENTACAO.md`):
 • `função de biblioteca`: o que ela faz ali (ou a equivalente pronta usada para conferir).  
 &emsp;&emsp;↳ **`subfunção`**: função chamada por dentro da anterior.
 
-> **Histórico.** Os scripts dos exercícios 1 a 4 ficam como foram entregues e não vão ser corrigidos. As funções descritas aqui continuam valendo como referência e como base da biblioteca. O que pode ser desconsiderado são só as linhas marcadas como "Observação" e "Detalhe", que registram pequenos defeitos notados ao catalogar (variáveis globais, divisor, barra de 0 Hz). As funções que só existiam dentro do `dsp1.py` e o projeto do FIR do `dsp3.py` foram copiados para o `dsp_utils.py`, com parâmetros no lugar das variáveis globais. Essa é a versão que a interface usa: na **Lista 1** (`dsp5/lista1.py`) cada exercício virou passos com parâmetros, e os números conferem com os dos scripts. A Lista 2 (ECG) usa do `dsp_utils.py` só `espectro` e `resposta_frequencia`.
+> **Histórico.** Os scripts dos exercícios 1 a 4 (na raiz `DSP/`) guardam as versões **na unha**, com laços explícitos, e rodam sozinhos. Desde a reorganização, o `dsp3.py` e o `dsp4.py` têm dentro deles as funções na unha que antes importavam do `dsp_utils.py`, e o `dsp4.py` lê o `ECGtest03.txt` da pasta `dados/`; fora isso, ficam como foram entregues e não vão ser corrigidos. As linhas marcadas como "Observação" e "Detalhe" registram pequenos defeitos notados ao catalogar (variáveis globais, divisor, barra de 0 Hz) e podem ser desconsideradas.
+>
+> O `dsp_utils.py` tem as mesmas funções, com os mesmos nomes, entradas e saídas, feitas com NumPy e SciPy (o laço equivalente fica num comentário); é a versão que a interface usa. Na **Lista 1** (`dsp5/lista1.py`) cada exercício virou passos com parâmetros, e os números conferem com os dos scripts. O ECG-3c (exercício 5) usa do `dsp_utils.py` só `espectro` e `resposta_frequencia`. A visão por tema, com as duas versões lado a lado, está no [`BIBLIOTECA.md`](BIBLIOTECA.md).
 
 "Na unha" quer dizer que a conta foi escrita com laços explícitos, sem a função pronta da biblioteca, para mostrar o que acontece por dentro. Nesses casos, a equivalente pronta aparece como **≈ `função`**.
 
@@ -18,14 +20,14 @@ Notação (a mesma do `IMPLEMENTACAO.md`):
 
 | Arquivo | Conteúdo |
 |---|---|
-| `dsp_utils.py` (raiz) | funções reaproveitadas entre exercícios: convolução, DFT, resposta em frequência, FFT normalizada, notch e filtro IIR; e, copiadas depois, as do exercício 1, a DFT passo a passo e o `projetar_fir_janela` |
+| `dsp_utils.py` (raiz) | as funções abaixo, com NumPy e SciPy, usadas pela interface: convolução, DFT, resposta em frequência, FFT normalizada, notch, filtro IIR, as do exercício 1, a DFT passo a passo e o `projetar_fir_janela` |
 | `dsp5/lista1.py` | os exercícios 1 a 4 em passos com parâmetros, para a Lista 1 da interface |
 | `dsp1.py` | estatística, correlação, autocorrelação, quantização, extração de uma senoide no ruído |
 | `dsp2.py` | convolução |
-| `dsp3.py` | DFT passo a passo, projeto de FIR pelo método da janela, filtragem |
-| `dsp4.py` | leitura de ECG, reamostragem, projeto de notch IIR por polos e zeros |
+| `dsp3.py` | convolução, DFT e resposta em frequência (na unha, dentro do script), DFT passo a passo, projeto de FIR pelo método da janela, filtragem |
+| `dsp4.py` | leitura de ECG (`dados/ECGtest03.txt`), reamostragem, projeto de notch IIR por polos e zeros, resposta em frequência (na unha, dentro do script) |
 
-As funções que nasceram dentro de um exercício e foram usadas depois foram copiadas para o `dsp_utils.py`. Os scripts `dsp2.py` e `dsp4.py` ainda guardam a sua cópia original (com o mesmo código), e o `dsp3.py` já importa do `dsp_utils.py`. O exercício 5 importa de lá `espectro` e `resposta_frequencia`.
+Cada script tem as suas próprias funções na unha e não importa mais nada do `dsp_utils.py`. As funções que foram reaproveitadas existem também no `dsp_utils.py`, na versão com biblioteca.
 
 ---
 
@@ -115,7 +117,7 @@ Entrada x(t) = e^(−0,5·t), 33 amostras; resposta ao impulso h com 8 coeficien
 → y = x * h.  
 ⇒ `x_h_y.png`.  
 • ≈ `np.convolve(x, h)` (comparação comentada no script: diferença da ordem de 1e-16).  
-Copiada para o `dsp_utils.py`.
+No `dsp_utils.py`, a versão com biblioteca.
 
 ---
 
@@ -123,7 +125,7 @@ Copiada para o `dsp_utils.py`.
 
 Sinal S = sen(750 Hz) + sen(2500 Hz) + sen(3250 Hz), fs = 8000 Hz, 6 s.
 
-### Do `dsp_utils.py`
+### Funções que eram importadas do `dsp_utils.py` (hoje dentro do `dsp3.py`)
 
 **`correlacao_freq(x, fs, f)`**: correlaciona x com um cosseno (C) e um seno (D) de frequência f e devolve √(C² + D²), que não depende da fase.  
 → é a "peça" da DFT: quanto de f existe em x.  
@@ -164,7 +166,7 @@ Detalhe: nas barras de 0 Hz e de Nyquist a divisão por N/2 dá o dobro do valor
 
 ## Exercício 4: ECG, reamostragem e notch IIR (`dsp4.py`)
 
-ECGtest03 (500 Hz), 15 s iniciais, reamostrado para 1200 Hz (múltiplo de 60 Hz) e filtrado com notch de 60 Hz.
+`dados/ECGtest03.txt` (500 Hz), 15 s iniciais, reamostrado para 1200 Hz (múltiplo de 60 Hz) e filtrado com notch de 60 Hz.
 
 **Leitura e reamostragem** (no corpo do script):  
 • `np.loadtxt`: lê as colunas de tempo e ECG.  
@@ -174,7 +176,7 @@ ECGtest03 (500 Hz), 15 s iniciais, reamostrado para 1200 Hz (múltiplo de 60 Hz)
 **1. `espectro(x, fs)`**: amplitude de cada senoide pela FFT normalizada, depois de tirar a média.  
 → confere que a reamostragem não mudou o espectro abaixo de 250 Hz e mostra o efeito dos notches.  
 • `np.fft.rfft` / `np.fft.rfftfreq`.  
-Copiada para o `dsp_utils.py` (é a mesma conta da `dft_amplitude`, só que pela FFT).
+Também no `dsp_utils.py` (é a mesma conta da `dft_amplitude`, só que pela FFT).
 
 **Posição de polos e zeros** (no corpo do script): θ = 2π·60/1200; zeros no círculo unitário em ±θ; polos no mesmo ângulo com raio r = 1 − π·largura/fs.  
 ⇒ `polos_zeros.png`.
@@ -183,7 +185,7 @@ Copiada para o `dsp_utils.py` (é a mesma conta da `dft_amplitude`, só que pela
 → numerador a partir dos zeros e denominador a partir dos polos; conferido com a fórmula fechada [1, −2cos θ, 1] e [1, −2r·cos θ, r²].  
 • `np.convolve`: multiplicação de polinômios.  
 • ≈ `np.poly(raizes)`.  
-Copiada para o `dsp_utils.py`.
+No `dsp_utils.py`, a versão com biblioteca.
 
 **3. `termo(c, txt, primeiro=False)`**: formata "± c·txt" para imprimir H(z) e a equação de diferenças.
 
@@ -191,7 +193,7 @@ Copiada para o `dsp_utils.py`.
 → filtra o ECG com o notch.  
 ⇒ `ecg_filtrado_tempo.png`, `ecg_espectro_final.png`.  
 • ≈ `scipy.signal.lfilter(b, a, x)`.  
-Copiada para o `dsp_utils.py`.
+No `dsp_utils.py`, a versão com biblioteca.
 
 **Resposta em frequência do notch** (no corpo do script): |H(f)| = |B(f)| / |A(f)|, as duas pelo `resposta_frequencia`. Mede o ganho em 60 Hz e a largura real de 3 dB.  
 ⇒ `resposta_notch.png`.  
@@ -202,6 +204,6 @@ Copiada para o `dsp_utils.py`.
 ⇒ `ecg_notch_60_180.png`, `ecg_corrigido.png`, `ecg_4_notches.png`.  
 • Parecida com `scipy.signal.iirnotch(f0, Q=f0/largura, fs=fs)`, que posiciona os polos por outra fórmula.  
 &emsp;&emsp;↳ **`expandir`**.  
-Copiada para o `dsp_utils.py`.
+No `dsp_utils.py`, a versão com biblioteca.
 
 No exercício 5, o notch foi testado para a rede e descartado: com `filtfilt`, a energia do QRS em 50 Hz vira uma oscilação presa ao batimento, que a promediação não remove. Lá a rede sai com o cancelador adaptativo LMS (`filtrar_rede_lms`).
